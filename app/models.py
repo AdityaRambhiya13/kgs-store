@@ -288,3 +288,29 @@ class StoreStatusUpdate(BaseModel):
     is_shutdown: bool
     title: Optional[str] = None
     message: Optional[str] = None
+
+
+class JarvisCommandRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=500)
+    auto_apply: bool = True
+    force_apply: bool = False
+    override_product_id: Optional[int] = None
+    last_log_id: Optional[int] = None
+    last_command: Optional[str] = None
+    last_alternatives: Optional[List[dict]] = None
+    pending_command: Optional[str] = None
+    pending_action_type: Optional[str] = None
+    pending_summary: Optional[str] = None
+    pending_changes: Optional[List[dict]] = None
+
+
+class JarvisApplyRequest(BaseModel):
+    command_text: str = Field(..., min_length=1, max_length=500)
+    language: str = "en"
+    action_type: str = "price_change"
+    summary: str = ""
+    changes: List[dict] = Field(..., min_length=1)
+
+
+class JarvisUndoRequest(BaseModel):
+    log_id: Optional[int] = None

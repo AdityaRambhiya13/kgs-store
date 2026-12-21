@@ -80,15 +80,18 @@ from database import (
     confirm_payment_and_generate_otp, reject_order_payment,
     get_frequently_bought_together, get_smart_reorder_reminders,
     get_similar_products, get_official_categories, make_category_official,
-    rename_category, get_store_status, update_store_status
+    rename_category, get_store_status, update_store_status,
+    apply_jarvis_batch, undo_jarvis_log, get_jarvis_logs
 )
+from jarvis import plan_jarvis_action, detect_language
 
 from models import (
 
     OrderCreate, OrderOut, OrderStatusUpdate, ProductOut, ProductCreate, ProductUpdate,
 
     OTPRequest, OTPVerifyRequest, CustomerOut, SignupRequest, LoginRequest, ForgotPinQuestionRequest, ForgotPinVerifyRequest, ResetPinRequest,
-    CategoryMakeOfficial, CategoryRename, ChangePinRequest, ProfileUpdateRequest, AdminResetPinRequest, StoreStatusOut, StoreStatusUpdate
+    CategoryMakeOfficial, CategoryRename, ChangePinRequest, ProfileUpdateRequest, AdminResetPinRequest, StoreStatusOut, StoreStatusUpdate,
+    JarvisCommandRequest, JarvisApplyRequest, JarvisUndoRequest
 
 )
 
@@ -1604,6 +1607,316 @@ async def api_admin_set_store_status(body: StoreStatusUpdate, admin: dict = Depe
         "message": updated["message"]
     })
     return updated
+
+
+# ── Jarvis Admin SuperBot Endpoints ──────────────────────────
+
+@app.post("/api/admin/jarvis/command")
+async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin: dict = Depends(get_current_admin)):
+    """Process a bilingual (Hindi / Hinglish / English) voice or text admin command."""
+    check_rate_limit(request, limit=120, window=60, scope="admin-jarvis")
+    products = get_cached_products()
+    official_cats = [c.get("name", "") for c in get_official_categories() if c.get("name")]
+
+    plan = plan_jarvis_action(
+        command_text=body.command,
+        products=products,
+        official_categories=official_cats,
+        override_product_id=body.override_product_id,
+    )
+    status = plan.get("status")
+    lang = plan.get("language", detect_language(body.command))
+    hi = lang in ("hi", "hinglish")
+
+    # 1. Undo / Wrong
+    if status == "undo":
+        reverted = undo_jarvis_log(body.last_log_id)
+        if not reverted:
+            msg = "Undo karne ke liye koi pichla action nahi mila." if hi else "Nothing to undo right now."
+            return {"status": "no_undo", "reply": msg, "language": lang}
+        invalidate_products_cache()
+        reverted_ids = reverted.get("reverted_product_ids", [])
+        await manager.broadcast_all({
+            "type": "products_updated",
+            "source": "jarvis_undo",
+            "product_ids": reverted_ids,
+            "summary": f"Reverted: {reverted.get('summary', '')}",
+        })
+        msg = (
+            f"Wapas pehle jaisa kar diya! ({reverted.get('summary', '')})"
+            if hi else
+            f"Reverted! Restored previous values ({reverted.get('summary', '')})."
+        )
+        return {
+            "status": "undone",
+            "reply": msg,
+            "language": lang,
+            "log": reverted,
+            "reverted_product_ids": reverted_ids,
+            "changes": reverted.get("changes", []),
+        }
+
+    # 2. "Not this one" / "Ye wala nahi" -> revert & show alternatives
+    if status == "not_this":
+        reverted = None
+        reverted_ids = []
+        if body.last_log_id is not None:
+            reverted = undo_jarvis_log(body.last_log_id)
+            if reverted:
+                invalidate_products_cache()
+                reverted_ids = reverted.get("reverted_product_ids", [])
+                await manager.broadcast_all({
+                    "type": "products_updated",
+                    "source": "jarvis_undo",
+                    "product_ids": reverted_ids,
+                    "summary": f"Reverted wrong match: {reverted.get('summary', '')}",
+                })
+        alts = body.last_alternatives or []
+        if alts:
+            msg = (
+                f"Theek hai, wapas kar diya! Kya inme se koi wala hai? Boliye 'number 1', 'number 2', ya click kijiye."
+                if hi else
+                "Got it, reverted! Did you mean one of these? Say 'number 1', 'number 2', or tap to apply."
+            )
+            return {
+                "status": "disambiguate",
+                "reply": msg,
+                "language": lang,
+                "alternatives": alts,
+                "original_command": body.last_command or "",
+                "reverted_product_ids": reverted_ids,
+            }
+        msg = (
+            "Theek hai, wapas kar diya. Koi aur matching product nahi mila — thoda clear naam boliye."
+            if hi else
+            "Reverted! No other close matches found — try specifying the full product name or size."
+        )
+        return {
+            "status": "undone" if reverted else "no_undo",
+            "reply": msg,
+            "language": lang,
+            "reverted_product_ids": reverted_ids,
+        }
+
+    # 3. Select numbered candidate ("number 2" / "dusra wala")
+    if status == "select_candidate":
+        idx = int(plan["parsed"].get("selection_index", 1))
+        alts = body.last_alternatives or []
+        if not alts or idx < 1 or idx > len(alts):
+            msg = (
+                f"Option #{idx} available nahi hai. Kripya list me se number boliye ya click kijiye."
+                if hi else
+                f"Option #{idx} isn't in the list. Please pick one of the shown options."
+            )
+            return {"status": "unknown", "reply": msg, "language": lang, "alternatives": alts}
+        chosen = alts[idx - 1]
+        chosen_id = int(chosen["id"])
+        orig_cmd = body.last_command or ""
+        if not orig_cmd:
+            msg = "Pehle wala command yaad nahi hai. Dobara boliye." if hi else "No pending command to apply to that item. Please repeat your command."
+            return {"status": "unknown", "reply": msg, "language": lang}
+        re_plan = plan_jarvis_action(
+            command_text=orig_cmd,
+            products=products,
+            official_categories=official_cats,
+            override_product_id=chosen_id,
+        )
+        if re_plan.get("changes"):
+            remaining_alts = [a for a in alts if int(a["id"]) != chosen_id]
+            log = apply_jarvis_batch(
+                command_text=f"{orig_cmd} [selected #{idx}: {chosen.get('name', '')}]",
+                language=lang,
+                action_type=re_plan["parsed"].get("intent", "price_change"),
+                summary=re_plan.get("summary", ""),
+                changes=re_plan["changes"],
+            )
+            if log:
+                invalidate_products_cache()
+                updated_ids = [int(c["product_id"]) for c in re_plan["changes"]]
+                await manager.broadcast_all({
+                    "type": "products_updated",
+                    "source": "jarvis",
+                    "product_ids": updated_ids,
+                    "summary": re_plan.get("summary", ""),
+                })
+                return {
+                    "status": "applied",
+                    "language": lang,
+                    "log": log,
+                    "summary": re_plan.get("summary", ""),
+                    "reply": re_plan.get("reply", ""),
+                    "changes": re_plan["changes"],
+                    "warnings": re_plan.get("warnings", []),
+                    "alternatives": remaining_alts,
+                    "updated_product_ids": updated_ids,
+                    "original_command": orig_cmd,
+                }
+        return {
+            "status": re_plan.get("status", "no_change"),
+            "language": lang,
+            "reply": re_plan.get("reply", "No change made."),
+            "changes": [],
+            "alternatives": alts,
+        }
+
+    # 4. Confirm safety-paused batch ("yes" / "haan" / "pakka")
+    if status == "confirm":
+        if body.pending_changes:
+            log = apply_jarvis_batch(
+                command_text=body.pending_command or body.command,
+                language=lang,
+                action_type=body.pending_action_type or "price_change",
+                summary=body.pending_summary or f"Updated {len(body.pending_changes)} products",
+                changes=body.pending_changes,
+            )
+            if log:
+                invalidate_products_cache()
+                updated_ids = [int(c["product_id"]) for c in body.pending_changes]
+                await manager.broadcast_all({
+                    "type": "products_updated",
+                    "source": "jarvis",
+                    "product_ids": updated_ids,
+                    "summary": log["summary"],
+                })
+                msg = (
+                    f"Pakka! {len(updated_ids)} products update kar diye. Galat ho to boliye 'undo'."
+                    if hi else
+                    f"Confirmed! Updated {len(updated_ids)} products live. Say 'undo' anytime to revert."
+                )
+                return {
+                    "status": "applied",
+                    "language": lang,
+                    "log": log,
+                    "summary": log["summary"],
+                    "reply": msg,
+                    "changes": body.pending_changes,
+                    "updated_product_ids": updated_ids,
+                    "alternatives": [],
+                }
+        msg = "Confirm karne ke liye koi pending change nahi hai." if hi else "Nothing waiting for confirmation."
+        return {"status": "ack", "reply": msg, "language": lang}
+
+    # 5. Acknowledge ("good" / "badhiya" / "thanks")
+    if status == "ack":
+        msg = "Badhiya boss! Sab live save ho gaya." if hi else "Great! Everything is saved and live."
+        return {"status": "ack", "reply": msg, "language": lang}
+
+    # 6. Auto-apply or safety-pause
+    if status in ("ready_to_apply", "needs_confirm"):
+        should_apply = (status == "ready_to_apply" and body.auto_apply) or body.force_apply
+        if should_apply:
+            log = apply_jarvis_batch(
+                command_text=body.command,
+                language=lang,
+                action_type=plan["parsed"].get("intent", "price_change"),
+                summary=plan.get("summary", ""),
+                changes=plan["changes"],
+            )
+            if not log:
+                raise HTTPException(status_code=500, detail="Failed to apply changes to database")
+            invalidate_products_cache()
+            updated_ids = [int(c["product_id"]) for c in plan["changes"]]
+            await manager.broadcast_all({
+                "type": "products_updated",
+                "source": "jarvis",
+                "product_ids": updated_ids,
+                "summary": plan.get("summary", ""),
+            })
+            return {
+                "status": "applied",
+                "language": lang,
+                "engine": plan["parsed"].get("engine", "builtin"),
+                "log": log,
+                "summary": plan.get("summary", ""),
+                "reply": plan.get("reply", ""),
+                "changes": plan["changes"],
+                "warnings": plan.get("warnings", []),
+                "alternatives": plan.get("alternatives", []),
+                "updated_product_ids": updated_ids,
+                "original_command": body.command,
+            }
+        # Needs owner confirmation (large batch or >50% jump or auto_apply=False)
+        return {
+            "status": "needs_confirm",
+            "language": lang,
+            "engine": plan["parsed"].get("engine", "builtin"),
+            "action_type": plan["parsed"].get("intent", "price_change"),
+            "summary": plan.get("summary", ""),
+            "reply": plan.get("reply", ""),
+            "changes": plan["changes"],
+            "warnings": plan.get("warnings", []),
+            "alternatives": plan.get("alternatives", []),
+            "original_command": body.command,
+        }
+
+    # 7. lookup / not_found / no_change / unknown / empty
+    return {
+        "status": status,
+        "language": lang,
+        "engine": plan.get("parsed", {}).get("engine", "builtin"),
+        "reply": plan.get("reply", ""),
+        "matches": plan.get("matches", []),
+        "changes": plan.get("changes", []),
+        "warnings": plan.get("warnings", []),
+        "alternatives": plan.get("alternatives", []),
+    }
+
+
+@app.post("/api/admin/jarvis/apply")
+async def api_jarvis_apply(body: JarvisApplyRequest, admin: dict = Depends(get_current_admin)):
+    """Apply an explicit confirmed list of product diffs from Jarvis UI."""
+    log = apply_jarvis_batch(
+        command_text=body.command_text,
+        language=body.language,
+        action_type=body.action_type,
+        summary=body.summary or f"Updated {len(body.changes)} products",
+        changes=body.changes,
+    )
+    if not log:
+        raise HTTPException(status_code=400, detail="No valid changes to apply")
+    invalidate_products_cache()
+    updated_ids = [int(c["product_id"]) for c in log.get("changes", [])]
+    await manager.broadcast_all({
+        "type": "products_updated",
+        "source": "jarvis",
+        "product_ids": updated_ids,
+        "summary": log["summary"],
+    })
+    return {
+        "status": "applied",
+        "log": log,
+        "updated_product_ids": updated_ids,
+        "summary": log["summary"],
+        "reply": f"Applied {len(updated_ids)} updates live! Say 'undo' anytime to revert.",
+    }
+
+
+@app.post("/api/admin/jarvis/undo")
+async def api_jarvis_undo(body: JarvisUndoRequest, admin: dict = Depends(get_current_admin)):
+    """Undo a specific Jarvis batch log (or latest applied batch)."""
+    reverted = undo_jarvis_log(body.log_id)
+    if not reverted:
+        raise HTTPException(status_code=404, detail="No applied Jarvis action found to undo")
+    invalidate_products_cache()
+    reverted_ids = reverted.get("reverted_product_ids", [])
+    await manager.broadcast_all({
+        "type": "products_updated",
+        "source": "jarvis_undo",
+        "product_ids": reverted_ids,
+        "summary": f"Reverted: {reverted.get('summary', '')}",
+    })
+    return {
+        "status": "undone",
+        "log": reverted,
+        "reverted_product_ids": reverted_ids,
+        "reply": f"Reverted: {reverted.get('summary', '')}",
+    }
+
+
+@app.get("/api/admin/jarvis/history")
+def api_jarvis_history(limit: int = 25, admin: dict = Depends(get_current_admin)):
+    """Fetch recent Jarvis SuperBot action logs."""
+    return get_jarvis_logs(limit=min(max(limit, 1), 100))
 
 
 # ── Serve Frontend ────────────────────────────────────────

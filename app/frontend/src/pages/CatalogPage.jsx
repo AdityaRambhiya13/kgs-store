@@ -552,6 +552,57 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
     return () => controller.abort()
   }, [])
 
+  // Live catalog sync when admin / Jarvis updates prices or stock
+  useEffect(() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    let host = window.location.host
+    const envApiUrl = import.meta.env.VITE_API_URL
+    if (envApiUrl) {
+      try {
+        host = envApiUrl.replace(/^https?:\/\//, '').split('/')[0]
+      } catch {
+        // fallback to current host
+      }
+    } else if (window.location.hostname === 'localhost') {
+      host = 'localhost:8000'
+    }
+
+    let ws
+    let reconnectTimer
+    const connect = () => {
+      try {
+        ws = new WebSocket(`${protocol}//${host}/ws/customer`)
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data)
+            if (data.type === 'products_updated') {
+              getProducts()
+                .then(fresh => {
+                  if (Array.isArray(fresh)) setProducts(fresh)
+                })
+                .catch(() => {})
+            }
+          } catch {
+            // ignore non-json message
+          }
+        }
+        ws.onclose = () => {
+          reconnectTimer = setTimeout(connect, 5000)
+        }
+      } catch {
+        // ignore ws errors
+      }
+    }
+    connect()
+    return () => {
+      if (ws) {
+        ws.onclose = null
+        ws.close()
+      }
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+    }
+  }, [])
+
   // All unique top-level categories that have products
   const availableCategories = useMemo(() => {
     const set = new Set()

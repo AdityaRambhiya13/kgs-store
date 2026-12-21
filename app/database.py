@@ -255,6 +255,19 @@ def init_db():
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            -- Jarvis Admin SuperBot action logs (for live undo & audit trail)
+            CREATE TABLE IF NOT EXISTS jarvis_action_logs (
+                id SERIAL PRIMARY KEY,
+                command_text TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'en',
+                action_type TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                changes_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'applied',
+                created_at TEXT NOT NULL,
+                reverted_at TEXT
+            );
         """
         cursor.execute(setup_sql)
 
@@ -1445,5 +1458,160 @@ def update_store_status(is_shutdown: bool, title: Optional[str] = None, message:
         if conn:
             conn.rollback()
         raise e
+    finally:
+        release_connection(conn)
+
+
+# ── Jarvis SuperBot Batch Operations & Audit Log ─────────────
+
+_ALLOWED_JARVIS_FIELDS = {"price", "mrp", "in_stock", "is_visible", "is_newly_launched", "name", "unit", "category"}
+
+
+def apply_jarvis_batch(command_text: str, language: str, action_type: str, summary: str, changes: list) -> Optional[dict]:
+    """Atomically apply a batch of product changes and record them in jarvis_action_logs for 1-click/voice Undo.
+
+    Each item in `changes` must be a dict:
+        {
+            "product_id": int,
+            "product_name": str,
+            "unit": str,
+            "before": {field: old_val, ...},
+            "after": {field: new_val, ...}
+        }
+    """
+    if not changes:
+        return None
+    conn = get_connection()
+    now_iso = datetime.now().isoformat()
+    try:
+        cursor = conn.cursor()
+        applied_changes = []
+        for ch in changes:
+            pid = int(ch["product_id"])
+            after = {k: v for k, v in ch.get("after", {}).items() if k in _ALLOWED_JARVIS_FIELDS}
+            if not after:
+                continue
+            set_clauses = []
+            params = []
+            for k, v in after.items():
+                set_clauses.append(f"{k} = %s")
+                params.append(v)
+            params.append(pid)
+            cursor.execute(
+                f"UPDATE products SET {', '.join(set_clauses)} WHERE id = %s",
+                tuple(params)
+            )
+            if cursor.rowcount > 0:
+                applied_changes.append(ch)
+
+        if not applied_changes:
+            conn.rollback()
+            return None
+
+        cursor.execute(
+            """
+            INSERT INTO jarvis_action_logs
+                (command_text, language, action_type, summary, changes_json, status, created_at)
+            VALUES (%s, %s, %s, %s, %s, 'applied', %s)
+            RETURNING id, command_text, language, action_type, summary, changes_json, status, created_at, reverted_at
+            """,
+            (command_text, language, action_type, summary, json.dumps(applied_changes), now_iso)
+        )
+        row = dict(cursor.fetchone())
+        row["changes"] = applied_changes
+        conn.commit()
+        _invalidate_products_cache()
+        return row
+    except Exception as e:
+        print(f"Error applying Jarvis batch: {e}")
+        if conn:
+            conn.rollback()
+        return None
+    finally:
+        release_connection(conn)
+
+
+def undo_jarvis_log(log_id: Optional[int] = None) -> Optional[dict]:
+    """Revert a specific Jarvis batch log (or the latest 'applied' batch if log_id is None) atomically."""
+    conn = get_connection()
+    now_iso = datetime.now().isoformat()
+    try:
+        cursor = conn.cursor()
+        if log_id is not None:
+            cursor.execute(
+                "SELECT * FROM jarvis_action_logs WHERE id = %s AND status = 'applied'",
+                (int(log_id),)
+            )
+        else:
+            cursor.execute(
+                "SELECT * FROM jarvis_action_logs WHERE status = 'applied' ORDER BY id DESC LIMIT 1"
+            )
+        log = cursor.fetchone()
+        if not log:
+            return None
+
+        log_dict = dict(log)
+        changes = json.loads(log_dict["changes_json"])
+        reverted_ids = []
+        for ch in changes:
+            pid = int(ch["product_id"])
+            before = {k: v for k, v in ch.get("before", {}).items() if k in _ALLOWED_JARVIS_FIELDS}
+            if not before:
+                continue
+            set_clauses = []
+            params = []
+            for k, v in before.items():
+                set_clauses.append(f"{k} = %s")
+                params.append(v)
+            params.append(pid)
+            cursor.execute(
+                f"UPDATE products SET {', '.join(set_clauses)} WHERE id = %s",
+                tuple(params)
+            )
+            if cursor.rowcount > 0:
+                reverted_ids.append(pid)
+
+        cursor.execute(
+            "UPDATE jarvis_action_logs SET status = 'reverted', reverted_at = %s WHERE id = %s",
+            (now_iso, log_dict["id"])
+        )
+        conn.commit()
+        _invalidate_products_cache()
+        log_dict["status"] = "reverted"
+        log_dict["reverted_at"] = now_iso
+        log_dict["changes"] = changes
+        log_dict["reverted_product_ids"] = reverted_ids
+        return log_dict
+    except Exception as e:
+        print(f"Error undoing Jarvis log {log_id}: {e}")
+        if conn:
+            conn.rollback()
+        return None
+    finally:
+        release_connection(conn)
+
+
+def get_jarvis_logs(limit: int = 25) -> list:
+    """Fetch recent Jarvis action logs."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM jarvis_action_logs ORDER BY id DESC LIMIT %s",
+            (int(limit),)
+        )
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["changes"] = json.loads(d.get("changes_json") or "[]")
+            except Exception:
+                d["changes"] = []
+            result.append(d)
+        return result
+    except Exception as e:
+        print(f"Error fetching Jarvis logs: {e}")
+        return []
     finally:
         release_connection(conn)

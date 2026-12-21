@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import ProductRenamer from './ProductRenamer'
 import ShutdownPage from './ShutdownPage'
+import JarvisSuperBot from '../components/JarvisSuperBot'
 
 const unescapeHTML = (str) => {
   if (!str) return ''
@@ -81,6 +82,56 @@ export default function AdminPage() {
     const [editTitle, setEditTitle] = useState('')
     const [editMessage, setEditMessage] = useState('')
     const [saveMessageLoading, setSaveMessageLoading] = useState(false)
+
+    // Jarvis live product highlights ({ ids: Set<number>, mode: 'applied'|'reverted'|'lookup' })
+    const [jarvisHighlights, setJarvisHighlights] = useState({ ids: new Set(), mode: 'applied' })
+    const jarvisHighlightTimerRef = useRef(null)
+
+    const refreshProductsLive = useCallback(async (tokenOverride = null) => {
+        const tok = tokenOverride || adminToken || localStorage.getItem('adminToken')
+        if (!tok) return []
+        try {
+            const data = await getAdminProducts(tok)
+            const cleanedData = (Array.isArray(data) ? data : []).map(p => ({
+                ...p,
+                category: unescapeHTML(p.category),
+                sub_category: unescapeHTML(p.sub_category)
+            }))
+            setProducts(cleanedData)
+            return cleanedData
+        } catch (err) {
+            console.error('Failed to refresh products live:', err)
+            return []
+        }
+    }, [adminToken])
+
+    const handleJarvisProductsChanged = useCallback(async (productIds = [], mode = 'applied') => {
+        const fresh = await refreshProductsLive()
+        const idSet = new Set((productIds || []).map(id => Number(id)))
+        setJarvisHighlights({ ids: idSet, mode })
+        if (jarvisHighlightTimerRef.current) clearTimeout(jarvisHighlightTimerRef.current)
+        jarvisHighlightTimerRef.current = setTimeout(() => {
+            setJarvisHighlights({ ids: new Set(), mode: 'applied' })
+        }, 12000)
+
+        // Show updated product(s) live in front of the owner for instant visual validation
+        if (idSet.size > 0 && fresh.length > 0) {
+            if (idSet.size <= 4) {
+                const firstProd = fresh.find(p => idSet.has(Number(p.id)))
+                if (firstProd) {
+                    setActiveTab('products')
+                    setSearchQuery(firstProd.base_name || firstProd.name || '')
+                }
+            } else {
+                setActiveTab('products')
+            }
+            setTimeout(() => {
+                const firstId = [...idSet][0]
+                const el = document.getElementById(`admin-product-card-${firstId}`)
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }, 220)
+        }
+    }, [refreshProductsLive])
 
     // Reset product limit on filter, search, or tab changes to keep DOM lightweight
     useEffect(() => {
@@ -313,6 +364,17 @@ export default function AdminPage() {
                         }))
                         setEditTitle(data.title || '')
                         setEditMessage(data.message || '')
+                    }
+                    if (data.type === 'products_updated') {
+                        refreshProductsLive()
+                        if (Array.isArray(data.product_ids) && data.product_ids.length > 0) {
+                            const mode = data.source === 'jarvis_undo' ? 'reverted' : 'applied'
+                            setJarvisHighlights({ ids: new Set(data.product_ids.map(Number)), mode })
+                            if (jarvisHighlightTimerRef.current) clearTimeout(jarvisHighlightTimerRef.current)
+                            jarvisHighlightTimerRef.current = setTimeout(() => {
+                                setJarvisHighlights({ ids: new Set(), mode: 'applied' })
+                            }, 12000)
+                        }
                     }
                     if (data.type === 'new_order') {
                         const newId = Date.now() + Math.random().toString(36).substr(2, 9)
@@ -926,16 +988,27 @@ export default function AdminPage() {
                         </div>
 
                         <div className="products-grid">
-                            {filteredProducts.slice(0, productLimit).map(p => (
-                                <div key={p.id} className="product-admin-card card">
+                            {filteredProducts.slice(0, productLimit).map(p => {
+                                const isJarvisLit = jarvisHighlights.ids.has(Number(p.id))
+                                const litClass = isJarvisLit ? `jarvis-highlight-${jarvisHighlights.mode}` : ''
+                                return (
+                                <div key={p.id} id={`admin-product-card-${p.id}`} className={`product-admin-card card ${litClass}`}>
                                     <img src={p.image_url} alt="" className="p-img" onError={(e) => e.target.style.display='none'} />
                                     <div className="p-info">
                                         <div className="p-cat">{p.category}</div>
                                         <div className="p-name">{p.name}</div>
-                                        <div className="p-price">₹{p.price} / {p.unit}</div>
+                                        <div className="p-price">
+                                            ₹{p.price} / {p.unit}
+                                            {p.mrp > p.price && <span style={{ fontSize: 11, color: '#94a3b8', textDecoration: 'line-through', marginLeft: 6 }}>₹{p.mrp}</span>}
+                                        </div>
                                         <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                                             <span className={`badge ${p.is_visible ? 'success' : 'danger'}`} style={{ fontSize: 9 }}>{p.is_visible ? 'Visible' : 'Hidden'}</span>
                                             <span className={`badge ${p.in_stock ? 'success' : 'danger'}`} style={{ fontSize: 9 }}>{p.in_stock ? 'In Stock' : 'Out of Stock'}</span>
+                                            {isJarvisLit && (
+                                                <span className="badge" style={{ fontSize: 9, background: jarvisHighlights.mode === 'reverted' ? '#ffe4e6' : jarvisHighlights.mode === 'lookup' ? '#e0f2fe' : '#d1fae5', color: jarvisHighlights.mode === 'reverted' ? '#be123c' : jarvisHighlights.mode === 'lookup' ? '#0369a1' : '#047857' }}>
+                                                    {jarvisHighlights.mode === 'reverted' ? '↺ Reverted' : jarvisHighlights.mode === 'lookup' ? '🔍 Match' : '⚡ Updated Live'}
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
                                     <div className="p-actions">
@@ -943,7 +1016,8 @@ export default function AdminPage() {
                                         <button className="btn-icon" onClick={() => handleDeleteProduct(p.id)} style={{ color: 'var(--danger)' }}>🗑️</button>
                                     </div>
                                 </div>
-                            ))}
+                                )
+                            })}
                         </div>
                         {filteredProducts.length > productLimit && (
                             <div style={{ textAlign: 'center', marginTop: 24, width: '100%', gridColumn: '1 / -1' }}>
@@ -2277,6 +2351,13 @@ export default function AdminPage() {
                     }
                 }
             `}</style>
+
+            {authed && adminToken && (
+                <JarvisSuperBot
+                    adminToken={adminToken}
+                    onProductsChanged={handleJarvisProductsChanged}
+                />
+            )}
         </motion.div>
     )
 }

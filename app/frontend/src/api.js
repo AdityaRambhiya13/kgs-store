@@ -197,3 +197,16 @@ export const getAdminStoreStatus = (adminToken, signal) =>
 
 export const updateStoreStatus = (data, adminToken) =>
     request('POST', '/api/admin/store-status', data, null, adminToken)
+
+// ── Jarvis Admin SuperBot ──────────────────────────────────────
+export const sendJarvisCommand = (payload, adminToken) =>
+    request('POST', '/api/admin/jarvis/command', payload, null, adminToken)
+
+export const applyJarvisBatch = (payload, adminToken) =>
+    request('POST', '/api/admin/jarvis/apply', payload, null, adminToken)
+
+export const undoJarvisAction = (logId, adminToken) =>
+    request('POST', '/api/admin/jarvis/undo', { log_id: logId ?? null }, null, adminToken)
+
+export const getJarvisHistory = (adminToken, limit = 25) =>
+    request('GET', `/api/admin/jarvis/history?limit=${limit}&t=${Date.now()}`, null, null, adminToken)
