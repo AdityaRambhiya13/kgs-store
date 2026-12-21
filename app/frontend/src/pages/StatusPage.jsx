@@ -4,7 +4,7 @@ import { getOrder, cancelOrder } from '../api'
 import ProgressSteps from '../components/ProgressSteps'
 import { motion, AnimatePresence } from 'framer-motion'
 
-const Token3D = lazy(() => import('../components/Token3D'))
+// Removed unused Token3D lazy import (saves ~978 KB bundle)
 
 // ── Confetti burst ───────────────────────────────────────────
 function fireConfetti() {
@@ -250,7 +250,11 @@ export default function StatusPage() {
                             </div>
                             <div>
                                 <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 4 }}>Payment Mode</div>
-                                <div style={{ fontWeight: 600 }}>Pay at {deliveryType === 'delivery' ? 'Delivery' : 'Store'}</div>
+                                <div style={{ fontWeight: 600 }}>
+                                            {order.payment_method === 'upi'
+                                                ? (order.payment_status === 'paid' ? 'UPI (Paid ✅)' : order.payment_status === 'rejected' ? 'UPI (Not Received ❌)' : 'UPI (Pending Verification ⏳)')
+                                                : `Pay at ${deliveryType === 'delivery' ? 'Delivery' : 'Store'}`}
+                                        </div>
                             </div>
                         </div>
                     </div>

@@ -339,6 +339,7 @@ export default function App() {
               <Route path="/confirm" element={<ProtectedRoute><PageTransition><ConfirmPage /></PageTransition></ProtectedRoute>} />
               <Route path="/status/:token" element={<ProtectedRoute><PageTransition><StatusPage /></PageTransition></ProtectedRoute>} />
               <Route path="/orders"    element={<ProtectedRoute><PageTransition><OrderHistoryPage /></PageTransition></ProtectedRoute>} />
+              <Route path="/orders/:token/bill" element={<ProtectedRoute><PrintBillPage /></ProtectedRoute>} />
               <Route path="/profile"   element={<ProtectedRoute><PageTransition><ProfilePage /></PageTransition></ProtectedRoute>} />
               <Route path="/favorites" element={<ProtectedRoute><PageTransition><FavoritesPage /></PageTransition></ProtectedRoute>} />
 
@@ -350,7 +351,6 @@ export default function App() {
               <Route path="/admin/print/:token"    element={<AdminRoute><PrintBillPage /></AdminRoute>} />
               <Route path="/pay/upi"               element={<ProtectedRoute><UPIPaymentPage /></ProtectedRoute>} />
               <Route path="/privacy"               element={<PrivacyPolicy />} />
-              <Route path="/test"                  element={<TestPage />} />
             </Routes>
           </Suspense>
         </AnimatePresence>

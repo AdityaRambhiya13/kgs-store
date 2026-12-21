@@ -102,6 +102,11 @@ def get_connection():
 def release_connection(conn):
     if _db_pool is not None and conn is not None:
         try:
+            if getattr(conn, "closed", 1) == 0:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             _db_pool.putconn(conn)
         except Exception as e:
             print(f"Error releasing connection: {e}")
@@ -595,7 +600,7 @@ def create_or_update_customer(phone: str, name: "Optional[str]" = None, email: "
                 
                 query = query.rstrip(', ')
                 query += " WHERE phone = %s"
-                params.append(phone)
+                params.append(existing['phone'])
                 cursor = conn.cursor()
                 cursor.execute(query, tuple(params))
         else:
@@ -649,11 +654,11 @@ def create_order(phone: str, items: list, total: float, delivery_type: str = "pi
         # Payment status: UPI orders start as 'pending', COD orders as 'cod'
         payment_status = "pending" if payment_method == "upi" else "cod"
         
-        # Delivery OTP: for UPI it's generated later by admin. For COD it's generated now.
-        import random
+        # Delivery OTP: crypto-secure for both COD and UPI delivery orders.
+        import secrets
         delivery_otp = None
         if delivery_type == "delivery" and payment_method == "cod":
-            delivery_otp = str(random.randint(1000, 9999))
+            delivery_otp = str(secrets.randbelow(9000) + 1000)
 
         cursor.execute(
             "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -672,10 +677,12 @@ def confirm_payment_and_generate_otp(order_token: str) -> "Optional[str]":
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        # Fetch order to check delivery_type
-        cursor.execute("SELECT delivery_type, payment_status FROM orders WHERE token = %s", (order_token,))
+        # Fetch order to check delivery_type, status & payment_method
+        cursor.execute("SELECT delivery_type, payment_method, payment_status, status FROM orders WHERE token = %s FOR UPDATE", (order_token,))
         row = cursor.fetchone()
         if not row:
+            return None
+        if row['status'] in ('Cancelled', 'Delivered') or row['payment_status'] == 'paid':
             return None
 
         delivery_type = row['delivery_type']
@@ -685,11 +692,10 @@ def confirm_payment_and_generate_otp(order_token: str) -> "Optional[str]":
             plain_otp = str(secrets.randbelow(9000) + 1000)  # Crypto-secure 1000–9999
 
         cursor.execute(
-            "UPDATE orders SET payment_status = 'paid', delivery_otp = %s, status = 'Ready for Pickup' WHERE token = %s",
+            "UPDATE orders SET payment_status = 'paid', delivery_otp = %s, status = 'Ready for Pickup' WHERE token = %s AND status = 'Processing'",
             (plain_otp, order_token)
         )
         conn.commit()
-        _invalidate_products_cache()
         return plain_otp
     except Exception as e:
         print(f"Error confirming payment for {order_token}: {e}")
@@ -803,7 +809,7 @@ def clean_html_entities(text: str) -> str:
         curr = html.unescape(prev)
     return curr.strip()
 
-def add_product(name: str, price: float, mrp: float, description: str, image_url: str, category: str, sub_category: str = "", base_name: str = "", unit: str = "kg", is_newly_launched: bool = False) -> Optional[int]:
+def add_product(name: str, price: float, mrp: float, description: str, image_url: str, category: str, sub_category: str = "", base_name: str = "", unit: str = "kg", is_visible: bool = True, in_stock: bool = True, is_newly_launched: bool = False, display_order: int = 0) -> Optional[int]:
     """Add a new product to the database."""
     category = clean_html_entities(category)
     sub_category = clean_html_entities(sub_category)
@@ -813,8 +819,8 @@ def add_product(name: str, price: float, mrp: float, description: str, image_url
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "INSERT INTO products (name, price, mrp, description, image_url, category, sub_category, base_name, unit, is_visible, in_stock, is_newly_launched, display_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, TRUE, %s, 0) RETURNING id",
-            (name, price, mrp, description, image_url, category, sub_category, base_name, unit, is_newly_launched)
+            "INSERT INTO products (name, price, mrp, description, image_url, category, sub_category, base_name, unit, is_visible, in_stock, is_newly_launched, display_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (name, price, mrp, description, image_url, category, sub_category, base_name, unit, bool(is_visible), bool(in_stock), bool(is_newly_launched), int(display_order or 0))
         )
         product_id = cursor.fetchone()['id']
         conn.commit()
@@ -826,8 +832,18 @@ def add_product(name: str, price: float, mrp: float, description: str, image_url
     finally:
         release_connection(conn)
 
+_ALLOWED_PRODUCT_FIELDS = {
+    "name", "price", "mrp", "description", "image_url", "category",
+    "sub_category", "base_name", "unit", "is_visible", "in_stock",
+    "is_newly_launched", "display_order",
+}
+
 def update_product(product_id: int, updates: dict) -> bool:
     """Update an existing product."""
+    if not updates:
+        return False
+
+    updates = {k: v for k, v in updates.items() if k in _ALLOWED_PRODUCT_FIELDS}
     if not updates:
         return False
     
@@ -847,14 +863,9 @@ def update_product(product_id: int, updates: dict) -> bool:
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        query = "UPDATE products SET "
-        params = []
-        for key, value in updates.items():
-            query += f"{key} = %s, "
-            params.append(value)
-        query = query.rstrip(', ')
-        query += " WHERE id = %s"
-        params.append(product_id)
+        set_clauses = [f"{key} = %s" for key in updates.keys()]
+        params = list(updates.values()) + [product_id]
+        query = f"UPDATE products SET {', '.join(set_clauses)} WHERE id = %s"
         
         cursor.execute(query, tuple(params))
         updated = cursor.rowcount > 0
@@ -1449,10 +1460,22 @@ def update_store_status(is_shutdown: bool, title: Optional[str] = None, message:
                 (message.strip(), now_iso)
             )
         conn.commit()
-        # Invalidate cache
+        # Invalidate cache and read updated values on the SAME connection (avoids 2-conn pool deadlock!)
         _store_status_cache = None
         _store_status_cache_time = 0
-        return get_store_status()
+        cursor.execute("SELECT key, value, updated_at FROM store_settings WHERE key IN ('is_shutdown', 'shutdown_title', 'shutdown_message')")
+        rows = cursor.fetchall()
+        settings = {row['key']: row['value'] for row in rows} if rows else {}
+        updated_at = max([row['updated_at'] for row in rows], default=now_iso) if rows else now_iso
+        status = {
+            "is_shutdown": settings.get("is_shutdown", "false").lower() == "true",
+            "title": settings.get("shutdown_title") or DEFAULT_SHUTDOWN_TITLE,
+            "message": settings.get("shutdown_message") or DEFAULT_SHUTDOWN_MESSAGE,
+            "updated_at": updated_at
+        }
+        _store_status_cache = status
+        _store_status_cache_time = time.time()
+        return status
     except Exception as e:
         print(f"Error updating store status: {e}")
         if conn:

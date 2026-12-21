@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { getOrder } from '../api'
-import { getMRP } from '../utils/pricing'
 
 export default function PrintBillPage() {
     const { token } = useParams()
     const navigate = useNavigate()
+    const location = useLocation()
     const [order, setOrder] = useState(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState(null)
@@ -13,9 +13,11 @@ export default function PrintBillPage() {
     useEffect(() => {
         const fetchOrder = async () => {
             try {
-                const adminToken = localStorage.getItem('adminToken')
-                const kgsToken = localStorage.getItem('kgsToken')
-                const data = await getOrder(token, null, adminToken || kgsToken)
+                const isAdminPath = location.pathname.startsWith('/admin/')
+                const authToken = isAdminPath
+                    ? localStorage.getItem('adminToken')
+                    : localStorage.getItem('kgsToken')
+                const data = await getOrder(token, null, authToken)
                 setOrder(data)
             } catch (err) {
                 setError(err.message)
@@ -24,29 +26,37 @@ export default function PrintBillPage() {
             }
         }
         fetchOrder()
-    }, [token])
+    }, [token, location.pathname])
 
     useEffect(() => {
-        if (order) {
-            // Wait for images if any (though we don't have any in the bill yet)
-            setTimeout(() => {
-                window.print()
-                // Do NOT navigate back automatically, it might interrupt the print spooler
-            }, 1000)
-        }
+        if (!order) return
+        const timer = setTimeout(() => {
+            window.print()
+        }, 1000)
+        return () => clearTimeout(timer)
     }, [order])
 
     if (loading) return <div style={{ padding: 20 }}>Loading Bill...</div>
     if (error) return <div style={{ padding: 20, color: 'red' }}>Error: {error}</div>
     if (!order) return <div style={{ padding: 20 }}>Order not found</div>
 
-    const items = JSON.parse(order.items_json || '[]')
-    const billNo = order.token.replace(/-/g, '').slice(0, 10).toUpperCase()
-    const subtotal = items.reduce((s, it) => s + (it.price * it.quantity), 0)
-    const deliveryFee = order.total - subtotal
-    const totalQty = items.reduce((s, it) => s + it.quantity, 0)
-    const dateStr = new Date(order.created_at || new Date()).toLocaleDateString('en-GB')
-    const timeStr = new Date(order.created_at || new Date()).toLocaleTimeString('en-GB', { hour12: false })
+    let items = []
+    try {
+        items = JSON.parse(order.items_json || '[]')
+        if (!Array.isArray(items)) items = []
+    } catch {
+        items = []
+    }
+    const orderTotal = Number(order.total || 0)
+    const billNo = String(order.token || '').replace(/-/g, '').slice(0, 10).toUpperCase()
+    const subtotal = items.reduce((s, it) => s + (Number(it.price || 0) * Number(it.quantity || 0)), 0)
+    const deliveryFee = Math.max(0, orderTotal - subtotal)
+    const totalQty = items.reduce((s, it) => s + Number(it.quantity || 0), 0)
+    const parsedDate = order.timestamp || order.created_at
+    const dateObj = parsedDate ? new Date(String(parsedDate).replace(' ', 'T')) : new Date()
+    const safeDate = isNaN(dateObj.getTime()) ? new Date() : dateObj
+    const dateStr = safeDate.toLocaleDateString('en-GB')
+    const timeStr = safeDate.toLocaleTimeString('en-GB', { hour12: false })
 
     return (
         <>
@@ -64,7 +74,7 @@ export default function PrintBillPage() {
                 <div className="text-center store-meta">Phone: 9987502271 &nbsp; GSTIN: 27AAAPF9753F2ZP</div>
                 
                 <div className="sep"></div>
-                <div className="text-center bold title">TAX INVOICE</div>
+                <div className="text-center bold title">ORDER RECEIPT</div>
                 
                 <div className="meta-row">
                     <span>Date : {dateStr}</span>
@@ -89,17 +99,20 @@ export default function PrintBillPage() {
                     </thead>
                     <tbody>
                         {items.map((item, index) => {
-                            const mrp = getMRP(item.price, item.product_id || item.id, item.mrp).toFixed(2)
+                            const price = Number(item.price || 0)
+                            const qty = Number(item.quantity || 0)
+                            const hasRealMrp = Number(item.mrp) > 0
+                            const mrpDisplay = hasRealMrp ? Number(item.mrp).toFixed(2) : price.toFixed(2)
                             return (
                                 <React.Fragment key={index}>
                                     <tr>
                                         <td colSpan="4" className="item-name-cell">{index + 1}. {item.name}</td>
                                     </tr>
                                     <tr className="item-nums-row">
-                                        <td className="col-mrp">{mrp}</td>
-                                        <td className="col-rate">{item.price.toFixed(2)}</td>
-                                        <td className="col-qty">{item.quantity.toFixed(3)}</td>
-                                        <td className="col-total">{(item.price * item.quantity).toFixed(2)}</td>
+                                        <td className="col-mrp">{mrpDisplay}</td>
+                                        <td className="col-rate">{price.toFixed(2)}</td>
+                                        <td className="col-qty">{Number.isInteger(qty) ? qty : qty.toFixed(2)}</td>
+                                        <td className="col-total">{(price * qty).toFixed(2)}</td>
                                     </tr>
                                 </React.Fragment>
                             )
@@ -125,7 +138,7 @@ export default function PrintBillPage() {
                 
                 <div className="summary-row">
                     <span>Total :</span>
-                    <span className="bold">{order.total.toFixed(2)}</span>
+                    <span className="bold">{orderTotal.toFixed(2)}</span>
                 </div>
                 <div className="summary-row">
                     <span>Round Off :</span>
@@ -136,12 +149,12 @@ export default function PrintBillPage() {
                 
                 <div className="net-payable">
                     <span>Net Payable :</span>
-                    <span>Rs. {order.total.toFixed(2)}</span>
+                    <span>Rs. {orderTotal.toFixed(2)}</span>
                 </div>
                 
                 <div className="sep-star"></div>
                 
-                <div className="footer-info">ITEM(S)/QTY: {items.length}/{totalQty.toFixed(3)}</div>
+                <div className="footer-info">ITEM(S)/QTY: {items.length}/{Number.isInteger(totalQty) ? totalQty : totalQty.toFixed(2)}</div>
                 
                 <div className="sep"></div>
                 

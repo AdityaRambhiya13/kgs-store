@@ -4776,3 +4776,59 @@ p { line-height: 1.6; }
     font-size: 12px;
   }
 }
+
+/* ── Audit Fixes: Missing tokens, Footer, Phone Row, A11y ── */
+:root {
+  --surface: var(--bg-surface, #ffffff);
+  --card-bg: var(--bg-card, #ffffff);
+  --text-secondary: var(--text-muted, #64748b);
+}
+
+.footer-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 28px;
+  padding: 28px 20px 18px;
+  text-align: left;
+}
+.footer-brand { display: flex; flex-direction: column; gap: 8px; }
+.footer-logo { font-size: 18px; font-weight: 800; }
+.footer-tagline { font-size: 13px; color: var(--text-muted, #64748b); line-height: 1.5; }
+.footer-cols { display: contents; }
+.footer-col h4 { font-size: 13px; font-weight: 700; margin-bottom: 10px; }
+.footer-col p, .footer-col a { display: block; font-size: 13px; color: var(--text-muted, #64748b); margin-bottom: 6px; }
+.footer-bottom {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 14px 20px 24px;
+  border-top: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 12px;
+  color: var(--text-muted, #64748b);
+  text-align: center;
+}
+
+.phone-input-row { display: flex; align-items: center; gap: 8px; }
+.phone-input-row .phone-prefix,
+.phone-input-row > span:first-child {
+  font-weight: 700;
+  color: var(--text-muted, #475569);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  flex-shrink: 0;
+}
+.phone-input-row input { flex: 1; }
+
+:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

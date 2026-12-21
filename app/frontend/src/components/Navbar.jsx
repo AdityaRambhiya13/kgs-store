@@ -46,25 +46,23 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
   const [searchFocused, setSearchFocused] = useState(false)
   const searchWrapRef = useRef(null)
 
-  useEffect(() => {
-    if ("geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition(async (position) => {
-        try {
-          const { latitude, longitude } = position.coords;
-          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=10&addressdetails=1`);
-          const data = await res.json();
-          if (data.address) {
-            const city = data.address.city || data.address.town || data.address.village || data.address.suburb || 'My Location';
-            setLocationName(city);
-          }
-        } catch (err) {
-          console.error("Location fetch failed:", err);
+  // Geolocation is only requested on explicit user click (never auto-prompted on load)
+  const handleDetectLocation = () => {
+    if (!("geolocation" in navigator)) return
+    navigator.geolocation.getCurrentPosition(async (position) => {
+      try {
+        const { latitude, longitude } = position.coords
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=10&addressdetails=1`)
+        const data = await res.json()
+        if (data.address) {
+          const city = data.address.city || data.address.town || data.address.village || data.address.suburb || 'My Location'
+          setLocationName(city)
         }
-      }, (err) => {
-        console.warn("Geolocation permission denied or failed:", err);
-      });
-    }
-  }, [])
+      } catch (err) {
+        console.error("Location fetch failed:", err)
+      }
+    }, () => {})
+  }
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -95,7 +93,7 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
           {/* Left group: Logo + Location */}
           <div className="nav-left">
             <div className="nav-logo" onClick={() => navigate('/')} style={{ cursor: 'pointer' }}>
-              <img src="/icon-512.png" alt="" className="nav-logo-img" />
+              <img src="/icon-192.png" alt="Ketan Stores" className="nav-logo-img" />
               <span className="nav-logo-text">Ketan Stores</span>
             </div>
 

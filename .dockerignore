@@ -1,0 +1,21 @@
+.git
+.gitignore
+.env
+.env.*
+app/.env
+app/.env.*
+app/firebase-adminsdk.json
+*firebase-adminsdk*.json
+*.db
+*.sqlite3
+*.pyc
+__pycache__
+**/__pycache__
+app/frontend/node_modules
+node_modules
+scratch
+images_optimized
+"snacks and munchies -1"
+*.log
+upload_log.txt
+duplicate_products_report.txt

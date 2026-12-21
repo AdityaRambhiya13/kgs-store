@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+
 export default function Footer() {
     return (
         <footer className="site-footer">
@@ -16,14 +18,16 @@ export default function Footer() {
                     </div>
 
                     <div className="footer-col">
-                        <h4>📞 Contact</h4>
-                        <p>+91 99875 02271</p>
+                        <h4>📞 Contact &amp; Support</h4>
+                        <a href="tel:+919987502271">+91 99875 02271</a>
+                        <a href="https://wa.me/919987502271" target="_blank" rel="noopener noreferrer">💬 Chat on WhatsApp</a>
                         <p style={{ marginTop: 6 }}>Monday to Sunday: 9 AM – 10 PM</p>
                     </div>
 
                     <div className="footer-col">
-                        <h4>🚚 Delivery Area</h4>
-                        <p>Only Dombivali</p>
+                        <h4>🚚 Delivery &amp; Policies</h4>
+                        <p>Delivery: Dombivali</p>
+                        <Link to="/privacy">Privacy Policy</Link>
                     </div>
                 </div>
 

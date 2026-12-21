@@ -331,7 +331,7 @@ export default function ProfilePage() {
                                             style={{ fontSize: 10, padding: '4px 8px', height: 'auto', background: '#10B981', boxShadow: 'none' }}
                                             onClick={(e) => {
                                                 e.stopPropagation()
-                                                navigate(`/admin/print/${order.token}`)
+                                                navigate(`/orders/${order.token}/bill`)
                                             }}
                                         >
                                             📄 Bill

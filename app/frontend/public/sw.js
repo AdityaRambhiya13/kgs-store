@@ -76,8 +76,9 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // ── Product images (Supabase CDN): cache-first, 1-week TTL ────────
-  if (url.hostname.includes('supabase.co') || url.pathname.match(/\.(png|jpg|jpeg|webp|svg|gif|ico)$/i)) {
+  // ── Product images (Supabase storage / image files): cache-first ──
+  const isSupabaseImage = url.hostname.includes('supabase.co') && url.pathname.includes('/storage/')
+  if (isSupabaseImage || url.pathname.match(/\.(png|jpg|jpeg|webp|svg|gif|ico)$/i)) {
     event.respondWith(
       caches.open(ASSET_CACHE).then((cache) =>
         cache.match(event.request).then((cached) => {
@@ -87,23 +88,23 @@ self.addEventListener('fetch', (event) => {
               cache.put(event.request, response.clone())
             }
             return response
-          }).catch(() => cached)
+          }).catch(() => cached || new Response('', { status: 504 }))
         })
       )
     )
     return
   }
 
-  // ── App shell (HTML / SPA routes): network-first, shell fallback ──
+  // ── App shell (HTML / same-origin SPA routes): network-first ──
   if (
-    event.request.destination === 'document' ||
-    url.pathname === '/' ||
-    !url.pathname.includes('.')
+    url.origin === self.location.origin &&
+    (event.request.destination === 'document' ||
+      url.pathname === '/' ||
+      !url.pathname.includes('.'))
   ) {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          // Cache the fresh HTML shell
           if (response && response.status === 200) {
             const clone = response.clone()
             caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone))
@@ -111,7 +112,6 @@ self.addEventListener('fetch', (event) => {
           return response
         })
         .catch(() =>
-          // Offline: serve cached shell so user sees skeleton, not blank screen
           caches.match('/').then((cached) => cached || new Response('<h1>Offline</h1>', {
             headers: { 'Content-Type': 'text/html' }
           }))
@@ -120,21 +120,31 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // ── JS/CSS assets: network-first (always fresh after deploy) ──────
+  // ── JS/CSS assets: network-first WITH caching for offline reloads ──
   if (
     event.request.destination === 'script' ||
     event.request.destination === 'style'
   ) {
     event.respondWith(
-      fetch(event.request).catch(() =>
-        caches.match(event.request).then((cached) => cached || new Response('', { status: 503 }))
-      )
+      fetch(event.request)
+        .then((response) => {
+          if (response && response.status === 200) {
+            const clone = response.clone()
+            caches.open(ASSET_CACHE).then((cache) => cache.put(event.request, clone))
+          }
+          return response
+        })
+        .catch(() =>
+          caches.match(event.request).then((cached) => cached || new Response('', { status: 503 }))
+        )
     )
     return
   }
 
-  // ── Default: network with silent fail ─────────────────────────────
+  // ── Default: network with safe fallback ───────────────────────────
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(() =>
+      caches.match(event.request).then((cached) => cached || new Response('', { status: 503 }))
+    )
   )
 })

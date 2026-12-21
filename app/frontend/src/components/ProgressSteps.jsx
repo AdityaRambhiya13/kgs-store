@@ -13,8 +13,14 @@ const getSteps = (deliveryType) => [
 ]
 
 function getStepState(stepId, status) {
+    if (status === 'Delivered') {
+        return 'done'
+    }
     if (status === 'Ready for Pickup') {
         return stepId <= 3 ? 'done' : 'pending'
+    }
+    if (status === 'Cancelled') {
+        return stepId === 1 ? 'done' : 'pending'
     }
     // Processing
     if (stepId === 1) return 'done'

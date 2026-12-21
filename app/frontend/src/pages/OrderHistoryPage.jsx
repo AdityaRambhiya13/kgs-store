@@ -89,6 +89,11 @@ export default function OrderHistoryPage() {
                         </p>
                     </div>
 
+                    {cancelMsg && (
+                        <div style={{ padding: '10px 14px', marginTop: 12, borderRadius: 10, background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.25)', color: '#b91c1c', fontSize: 13, fontWeight: 600 }} role="alert">
+                            ⚠️ {cancelMsg}
+                        </div>
+                    )}
                     {error && (
                         <div style={{ textAlign: 'center', marginTop: 24 }}>
                             <p className="error-msg" style={{ marginBottom: 12 }}>⚠️ {error}</p>
@@ -161,7 +166,7 @@ export default function OrderHistoryPage() {
                                                             style={{ fontSize: 12, padding: '6px 12px', background: '#10B981', boxShadow: 'none' }}
                                                             onClick={(e) => {
                                                                 e.stopPropagation()
-                                                                navigate(`/admin/print/${order.token}`)
+                                                                navigate(`/orders/${order.token}/bill`)
                                                             }}
                                                         >
                                                             📄 Download Bill

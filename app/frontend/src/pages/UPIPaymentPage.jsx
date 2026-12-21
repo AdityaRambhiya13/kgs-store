@@ -46,6 +46,10 @@ export default function UPIPaymentPage() {
                 if (data.payment_status === 'paid' || data.status === 'Ready for Pickup' || data.status === 'Delivered') {
                     setStep('confirmed')
                     clearInterval(timerRef.current)
+                } else if (data.payment_status === 'rejected') {
+                    clearInterval(timerRef.current)
+                    localStorage.removeItem('pendingUpiToken')
+                    navigate(`/status/${orderToken}`, { replace: true })
                 }
             } catch (err) {
                 if (err?.name !== 'AbortError') {

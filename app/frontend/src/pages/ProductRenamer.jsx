@@ -95,18 +95,25 @@ export default function ProductRenamer() {
     
     setLoading(true)
     let successCount = 0
+    let failCount = 0
     for (const p of targets) {
       try {
-        const newName = p.name.replace(new RegExp(findText, 'g'), replaceText)
+        const newName = p.name.replaceAll(findText, replaceText)
         await updateProduct(p.id, { name: newName }, token)
         successCount++
       } catch (err) {
+        failCount++
         console.error(`Failed to update ${p.id}`, err)
       }
     }
     await loadData()
     setLoading(false)
-    setStatus({ type: 'success', msg: `Successfully updated ${successCount} products!` })
+    setStatus({
+      type: failCount > 0 ? 'error' : 'success',
+      msg: failCount > 0
+        ? `Updated ${successCount} products (${failCount} failed).`
+        : `Successfully updated ${successCount} products!`,
+    })
   }
 
   if (!token) {

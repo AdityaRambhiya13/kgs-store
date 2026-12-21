@@ -105,7 +105,20 @@ export default function AdminPage() {
         }
     }, [adminToken])
 
-    const handleJarvisProductsChanged = useCallback(async (productIds = [], mode = 'applied') => {
+    const handleJarvisNavigate = useCallback((tab, options = {}) => {
+        if (!tab) return
+        setActiveTab(tab)
+        if (options.categoryFilter) {
+            setCategoryFilter(options.categoryFilter)
+        }
+        if (typeof options.searchQuery === 'string') {
+            setSearchQuery(options.searchQuery)
+        } else if (tab !== 'products' && tab !== 'visibility' && tab !== 'inventory') {
+            setSearchQuery('')
+        }
+    }, [])
+
+    const handleJarvisProductsChanged = useCallback(async (productIds = [], mode = 'applied', _summary = '', navOptions = {}) => {
         const fresh = await refreshProductsLive()
         const idSet = new Set((productIds || []).map(id => Number(id)))
         setJarvisHighlights({ ids: idSet, mode })
@@ -114,22 +127,29 @@ export default function AdminPage() {
             setJarvisHighlights({ ids: new Set(), mode: 'applied' })
         }, 12000)
 
-        // Show updated product(s) live in front of the owner for instant visual validation
-        if (idSet.size > 0 && fresh.length > 0) {
-            if (idSet.size <= 4) {
-                const firstProd = fresh.find(p => idSet.has(Number(p.id)))
-                if (firstProd) {
-                    setActiveTab('products')
-                    setSearchQuery(firstProd.base_name || firstProd.name || '')
-                }
-            } else {
-                setActiveTab('products')
+        const targetTab = navOptions.navigateTab || 'products'
+        setActiveTab(targetTab)
+
+        if (navOptions.categoryFilter) {
+            setCategoryFilter(navOptions.categoryFilter)
+        } else if (idSet.size > 0 && fresh.length > 0 && idSet.size <= 4) {
+            const firstProd = fresh.find(p => idSet.has(Number(p.id)))
+            if (firstProd) {
+                setCategoryFilter('All')
+                setSearchQuery(firstProd.base_name || firstProd.name || '')
             }
+        }
+
+        if (navOptions.searchQuery) {
+            setSearchQuery(navOptions.searchQuery)
+        }
+
+        if (idSet.size > 0) {
             setTimeout(() => {
                 const firstId = [...idSet][0]
                 const el = document.getElementById(`admin-product-card-${firstId}`)
                 if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            }, 220)
+            }, 260)
         }
     }, [refreshProductsLive])
 
@@ -350,7 +370,7 @@ export default function AdminPage() {
         let reconnectTimeout;
 
         const connectWS = () => {
-            ws = new WebSocket(`${protocol}//${host}/ws/admin`)
+            ws = new WebSocket(`${protocol}//${host}/ws/admin?token=${encodeURIComponent(adminToken)}`)
 
             ws.onmessage = async (event) => {
                 try {
@@ -453,7 +473,7 @@ export default function AdminPage() {
             }
             if (reconnectTimeout) clearTimeout(reconnectTimeout)
         }
-    }, [authed, adminToken, activeTab])
+    }, [authed, adminToken])
 
     const handleLogin = async () => {
         setLoginError('')
@@ -761,8 +781,15 @@ export default function AdminPage() {
 
     const filteredProducts = products.filter(p => {
         if (activeTab === 'new_products' && !p.is_newly_launched) return false;
+        if (categoryFilter && categoryFilter !== 'All' && p.category !== categoryFilter) return false;
         if (!searchQuery) return true;
-        return p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.category.toLowerCase().includes(searchQuery.toLowerCase());
+        const q = searchQuery.toLowerCase();
+        return (
+            String(p.name || '').toLowerCase().includes(q) ||
+            String(p.category || '').toLowerCase().includes(q) ||
+            String(p.sub_category || '').toLowerCase().includes(q) ||
+            String(p.base_name || '').toLowerCase().includes(q)
+        );
     });
 
     return (
@@ -1091,8 +1118,11 @@ export default function AdminPage() {
                             />
                         </div>
                         <div className="products-grid">
-                            {filteredProducts.slice(0, productLimit).map(p => (
-                                <div key={p.id} className="product-admin-card card">
+                            {filteredProducts.slice(0, productLimit).map(p => {
+                                const isJarvisLit = jarvisHighlights.ids.has(Number(p.id))
+                                const litClass = isJarvisLit ? `jarvis-highlight-${jarvisHighlights.mode}` : ''
+                                return (
+                                <div key={p.id} id={`admin-product-card-${p.id}`} className={`product-admin-card card ${litClass}`}>
                                     <img src={p.image_url} alt="" className="p-img" onError={(e) => e.target.style.display='none'} />
                                     <div className="p-info">
                                         <div className="p-name">{p.name}</div>
@@ -1114,7 +1144,8 @@ export default function AdminPage() {
                                         </div>
                                     </div>
                                 </div>
-                            ))}
+                                )
+                            })}
                         </div>
                         {filteredProducts.length > productLimit && (
                             <div style={{ textAlign: 'center', marginTop: 24, width: '100%', gridColumn: '1 / -1' }}>
@@ -1143,8 +1174,11 @@ export default function AdminPage() {
                             />
                         </div>
                         <div className="products-grid">
-                            {filteredProducts.slice(0, productLimit).map(p => (
-                                <div key={p.id} className="product-admin-card card">
+                            {filteredProducts.slice(0, productLimit).map(p => {
+                                const isJarvisLit = jarvisHighlights.ids.has(Number(p.id))
+                                const litClass = isJarvisLit ? `jarvis-highlight-${jarvisHighlights.mode}` : ''
+                                return (
+                                <div key={p.id} id={`admin-product-card-${p.id}`} className={`product-admin-card card ${litClass}`}>
                                     <img src={p.image_url} alt="" className="p-img" onError={(e) => e.target.style.display='none'} />
                                     <div className="p-info">
                                         <div className="p-name">{p.name}</div>
@@ -1181,7 +1215,8 @@ export default function AdminPage() {
                                         </div>
                                     </div>
                                 </div>
-                            ))}
+                                )
+                            })}
                         </div>
                         {filteredProducts.length > productLimit && (
                             <div style={{ textAlign: 'center', marginTop: 24, width: '100%', gridColumn: '1 / -1' }}>
@@ -1754,11 +1789,22 @@ export default function AdminPage() {
                                 <div className="form-grid" style={{ marginTop: 12 }}>
                                     <div>
                                         <label>Price (₹)</label>
-                                        <input type="number" step="0.01" required value={productForm.price} onChange={e => setProductForm({ ...productForm, price: parseFloat(e.target.value) })} />
+                                        <input type="number" step="0.01" required value={productForm.price ?? ''} onChange={e => setProductForm({ ...productForm, price: e.target.value === '' ? '' : (parseFloat(e.target.value) || 0) })} />
                                     </div>
+                                    <div>
+                                        <label>MRP (₹)</label>
+                                        <input type="number" step="0.01" value={productForm.mrp ?? ''} onChange={e => setProductForm({ ...productForm, mrp: e.target.value === '' ? '' : (parseFloat(e.target.value) || 0) })} placeholder="Defaults to Price" />
+                                    </div>
+                                </div>
+
+                                <div className="form-grid" style={{ marginTop: 12 }}>
                                     <div>
                                         <label>Unit</label>
                                         <input required value={productForm.unit} onChange={e => setProductForm({ ...productForm, unit: e.target.value })} />
+                                    </div>
+                                    <div>
+                                        <label>Sub-Category</label>
+                                        <input value={productForm.sub_category || ''} onChange={e => setProductForm({ ...productForm, sub_category: e.target.value })} placeholder="e.g. Chocolates" />
                                     </div>
                                 </div>
 
@@ -2356,6 +2402,7 @@ export default function AdminPage() {
                 <JarvisSuperBot
                     adminToken={adminToken}
                     onProductsChanged={handleJarvisProductsChanged}
+                    onNavigateTab={handleJarvisNavigate}
                 />
             )}
         </motion.div>
@@ -2405,7 +2452,8 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
     const deliveryType = order.delivery_type || 'pickup'
     const paymentMethod = order.payment_method || 'cod'
     const paymentStatus = order.payment_status || 'cod'
-    const isUpiPending = paymentMethod === 'upi' && paymentStatus !== 'paid'
+    const isUpiPending = paymentMethod === 'upi' && paymentStatus === 'pending'
+    const isUpiRejected = paymentMethod === 'upi' && paymentStatus === 'rejected'
     
     let items = []
     try { items = JSON.parse(order.items_json) } catch { }
@@ -2505,11 +2553,11 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
                     {paymentMethod === 'upi' && (
                         <div style={{
                             display: 'inline-block', marginLeft: 6, padding: '2px 6px', borderRadius: 6,
-                            background: isUpiPending ? '#fef3c7' : '#dcfce7',
-                            color: isUpiPending ? '#b45309' : '#15803d',
+                            background: isUpiPending ? '#fef3c7' : isUpiRejected ? '#fee2e2' : '#dcfce7',
+                            color: isUpiPending ? '#b45309' : isUpiRejected ? '#b91c1c' : '#15803d',
                             fontSize: 10, fontWeight: 800, textTransform: 'uppercase'
                         }}>
-                            {isUpiPending ? '⏳ UPI Pending' : '✅ UPI Paid'}
+                            {isUpiPending ? '⏳ UPI Pending' : isUpiRejected ? '❌ UPI Rejected' : '✅ UPI Paid'}
                         </div>
                     )}
                 </div>

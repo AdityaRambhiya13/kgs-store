@@ -823,7 +823,7 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
     return availableCategories
       .filter(c => catMap[c.name] && catMap[c.name].length > 0)
       .map(c => ({ ...c, items: catMap[c.name] }))
-  }, [filtered, activeCategory, searchQuery, availableCategories])
+  }, [filtered, activeCategory, debouncedSearch, availableCategories])
 
 
   const isSearchMode = !!(debouncedSearch && debouncedSearch.trim())
@@ -1006,7 +1006,7 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
       )}
 
       {/* ── Main Content ─────────────────────────────────── */}
-      <div className="catalog-main-content" ref={catalogMainRef}>
+      <div id="catalog-main" className="catalog-main-content" ref={catalogMainRef}>
 
         {/* Loading Skeletons */}
         {loading && (

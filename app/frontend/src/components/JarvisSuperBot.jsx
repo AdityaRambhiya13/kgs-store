@@ -11,10 +11,10 @@ import './JarvisSuperBot.css'
 const GRACE_SECONDS = 12
 
 const QUICK_PROMPTS = [
+    'Land me to displayer tab',
+    'Only chocolates category',
+    'List all Amul butter',
     "Today's sales",
-    'Out of stock items',
-    'Snacks par 10% discount do',
-    'Amul Butter 100g 5 badhao aur Maggi out of stock karo',
 ]
 
 function fmtVal(field, val) {
@@ -59,12 +59,13 @@ function playChime(type = 'listen') {
     }
 }
 
-export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
+export default function JarvisSuperBot({ adminToken, onProductsChanged, onNavigateTab }) {
     const [open, setOpen] = useState(false)
     const [view, setView] = useState('chat') // 'chat' | 'history'
     const [lang, setLang] = useState('en-IN') // 'en-IN' (English/Hinglish) | 'hi-IN' (Hindi)
     const [voiceReply, setVoiceReply] = useState(true)
     const [handsFree, setHandsFree] = useState(true)
+    const [safePreview, setSafePreview] = useState(false)
 
     const [orbState, setOrbState] = useState('idle') // idle | listening | processing | applied | warning | reverted
     const [listening, setListening] = useState(false)
@@ -272,7 +273,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
         try {
             const payload = {
                 command: text,
-                auto_apply: true,
+                auto_apply: !safePreview,
                 override_product_id: opts.overrideProductId ?? null,
                 force_apply: Boolean(opts.forceApply),
                 last_log_id: ctx.lastLogId,
@@ -302,7 +303,18 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                 }
             }
 
-            if (res.status === 'memory_cleared') {
+            if (res.navigate_tab && onNavigateTab) {
+                onNavigateTab(res.navigate_tab, {
+                    categoryFilter: res.filter_category || '',
+                    searchQuery: res.filter_search || '',
+                })
+            }
+
+            if (res.status === 'navigate') {
+                playChime('listen')
+                setOrbState('idle')
+                followUpListenRef.current = handsFree
+            } else if (res.status === 'memory_cleared') {
                 setOrbState('idle')
                 setSessionCtx(prev => ({
                     ...prev,
@@ -329,7 +341,11 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                     ),
                 }))
                 if (onProductsChanged) {
-                    onProductsChanged(res.updated_product_ids || [], 'applied', res.summary)
+                    onProductsChanged(res.updated_product_ids || [], 'applied', res.summary, {
+                        navigateTab: res.navigate_tab || '',
+                        categoryFilter: res.filter_category || '',
+                        searchQuery: res.filter_search || '',
+                    })
                 }
                 followUpListenRef.current = handsFree && (res.alternatives?.length > 0 || (res.updated_product_ids?.length || 0) <= 3)
             } else if (res.status === 'undone') {
@@ -394,7 +410,11 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                     }))
                 }
                 if (onProductsChanged && res.matches?.length) {
-                    onProductsChanged(res.matches.map(m => m.id), 'lookup', res.reply)
+                    onProductsChanged(res.matches.map(m => m.id), 'lookup', res.reply, {
+                        navigateTab: res.navigate_tab || 'products',
+                        categoryFilter: res.filter_category || '',
+                        searchQuery: res.filter_search || '',
+                    })
                 }
                 followUpListenRef.current = false
             } else if (res.status === 'ack') {
@@ -691,9 +711,12 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                             </label>
                             <label className="jarvis-toggle-label" title="Auto-listen right after applying so you can say 'galat hai' hands-free">
                                 <input type="checkbox" checked={handsFree} onChange={e => setHandsFree(e.target.checked)} />
-                                Hands-free validation
+                                Hands-free
                             </label>
-                            <span style={{ opacity: 0.7 }}>Alt+Space</span>
+                            <label className="jarvis-toggle-label" title="Preview diffs before applying any live change">
+                                <input type="checkbox" checked={safePreview} onChange={e => setSafePreview(e.target.checked)} />
+                                Preview first
+                            </label>
                         </div>
 
                         {/* Body */}
@@ -749,6 +772,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                                                          msg.status === 'undone' ? '↺ REVERTED' :
                                                          msg.status === 'disambiguate' ? '? WHICH PRODUCT?' :
                                                          msg.status === 'analytics' ? '◆ LIVE ANALYTICS' :
+                                                         msg.status === 'navigate' ? '↗ NAVIGATED' :
                                                          msg.status === 'lookup' ? '🔍 LOOKUP' :
                                                          'K'}
                                                         {msg.chainCount > 1 && (

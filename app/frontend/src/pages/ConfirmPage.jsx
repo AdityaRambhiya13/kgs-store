@@ -155,7 +155,7 @@ export default function ConfirmPage() {
             setOrderPlaced(true)
             clearCart()
 
-            if (saveAsHome && updateAddress) {
+            if (deliveryType === 'delivery' && saveAsHome && updateAddress) {
                 updateAddress(addressForm)
             }
 

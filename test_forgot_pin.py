@@ -1,7 +1,8 @@
 import sys
 import os
 
-os.environ["DATABASE_URL"] = "postgresql://postgres.iezqlltomqrdkgogdgqu:Ketan!RC365365@aws-1-ap-south-1.pooler.supabase.com:5432/postgres"
+if not os.getenv("DATABASE_URL"):
+    raise RuntimeError("Set DATABASE_URL environment variable before running this script.")
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), 'app')))
 import main

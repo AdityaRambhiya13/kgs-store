@@ -3,6 +3,7 @@ __pycache__/
 *.pyo
 *.pyd
 .env
+.env.*
 .venv/
 venv/
 ENV/
@@ -11,6 +12,12 @@ venv.bak/
 *.db
 *.db-shm
 *.db-wal
+*.sqlite3
+firebase-adminsdk.json
+*firebase-adminsdk*.json
+*.log
+scratch/
+build_error.txt
 .DS_Store
 
 # Node

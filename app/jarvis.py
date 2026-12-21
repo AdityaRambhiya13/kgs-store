@@ -157,10 +157,9 @@ _CATEGORY_ALIASES: Dict[str, str] = {
     "masala": "Masala & Dry Fruits", "spices": "Masala & Dry Fruits", "dry fruits": "Masala & Dry Fruits",
     "dryfruit": "Masala & Dry Fruits", "dryfruits": "Masala & Dry Fruits", "मसाला": "Masala & Dry Fruits",
     "snacks": "Snacks & Munchies", "munchies": "Snacks & Munchies", "namkeen": "Snacks & Munchies",
-    "sweet": "Sweet Tooth", "sweets": "Sweet Tooth", "sweet tooth": "Sweet Tooth",
-    "chocolates": "Sweet Tooth", "chocolate": "Sweet Tooth", "mithai": "Sweet Tooth",
+    "sweet": "Sweet Tooth", "sweets": "Sweet Tooth", "sweet tooth": "Sweet Tooth", "mithai": "Sweet Tooth",
     "cleaning": "Cleaning Essentials", "detergents": "Cleaning Essentials", "safai": "Cleaning Essentials",
-    "instant": "Instant & Frozen Food", "frozen": "Instant & Frozen Food", "noodles": "Instant & Frozen Food",
+    "instant": "Instant & Frozen Food", "frozen": "Instant & Frozen Food",
     "personal care": "Personal Care", "cosmetics": "Personal Care",
     "cold drinks": "Cold Drinks & Juices", "cold drink": "Cold Drinks & Juices",
     "beverages": "Cold Drinks & Juices", "drinks": "Cold Drinks & Juices", "juices": "Cold Drinks & Juices",
@@ -170,6 +169,54 @@ _CATEGORY_ALIASES: Dict[str, str] = {
     "pooja": "Pooja Needs", "puja": "Pooja Needs", "पूजा": "Pooja Needs",
     "misc": "Miscellaneous", "miscellaneous": "Miscellaneous",
 }
+
+# Admin panel tab navigation aliases (matches exact tab keys in AdminPage.jsx)
+_TAB_ALIASES: List[Tuple[str, str, List[str]]] = [
+    ("visibility", "Displayer", [
+        r"\bdisplayer\b", r"\bdisplaer\b", r"\bdisplay\s+(?:tab|section|page|screen)\b",
+        r"\bvisibility(\s+(?:tab|section|page|screen))?\b", r"\bhide\s*/?\s*show\s+(?:tab|section)\b",
+        r"डिस्प्लेअर", r"विजिबिलिटी",
+    ]),
+    ("inventory", "Stock", [
+        r"\bstock\s+(?:tab|section|page|screen|manager|inventory)\b",
+        r"\binventory(\s+(?:tab|section|page|screen))?\b",
+        r"\bstock\b", r"स्टॉक",
+    ]),
+    ("ordering", "Sort Display", [
+        r"\bsort\s+display\b", r"\bsort\s+(?:tab|section|page)\b",
+        r"\bordering(\s+(?:tab|section|page))?\b", r"\branking(\s+(?:tab|section|page))?\b",
+        r"\bdisplay\s+order\b", r"सॉर्ट",
+    ]),
+    ("new_products", "Newly Launched", [
+        r"\bnewly\s+launched\b", r"\bnew\s+products?(\s+(?:tab|section|page))?\b",
+        r"\bnew\s+launch\s+(?:tab|section|page)\b", r"नए\s+प्रोडक्ट",
+    ]),
+    ("renamer", "Product Names", [
+        r"\bproduct\s+names?\b", r"\brenamer\b", r"\brename\s+(?:tab|section|page)\b",
+    ]),
+    ("customers", "Customers", [
+        r"\bcustomers?(\s+(?:tab|section|page|list))?\b", r"\busers?\s+(?:tab|section|page)\b", r"ग्राहक",
+    ]),
+    ("shutdown", "Shut Down", [
+        r"\bshut\s*down(\s+(?:tab|section|page|store))?\b", r"\bmaintenance(\s+(?:tab|section|page|mode))?\b",
+        r"\bstore\s+(?:status|close|off|shutdown)\b", r"\bclose\s+(?:the\s+)?store\b",
+        r"\breopen\s+(?:the\s+)?store\b", r"\bstore\s+live\b",
+    ]),
+    ("orders", "Orders", [
+        r"\borders?(\s+(?:tab|section|page|screen|panel))?\b", r"ऑर्डर",
+    ]),
+    ("products", "Products", [
+        r"\bproducts?\s+(?:tab|section|page|screen|catalog)\b", r"\bcatalog(\s+(?:tab|section|page))?\b",
+        r"\bcatalogue\b", r"\bproducts\b", r"प्रोडक्ट",
+    ]),
+]
+
+_NAV_VERB_RE = re.compile(
+    r"\b(?:land\s+me\s+(?:to|on|at)|take\s+me\s+(?:to|on|at)|go\s+to|goto|open|navigate\s+(?:to|on)|"
+    r"switch\s+(?:to|over\s+to)|jump\s+to|move\s+to|bring\s+me\s+to|show\s+me\s+the|visit|"
+    r"kholo|khol|jao|le\s+chalo|chal|chalo|dakhva|ughda|खोलो|जाओ|ले\s*चलो)\b",
+    re.IGNORECASE,
+)
 
 # Filler / wake words (includes "K", "Jarvis", Hindi/Marathi connectors)
 _FILLER_WORDS = {
@@ -205,6 +252,7 @@ _FILLER_WORDS = {
     "inmein", "it", "its", "that", "this", "one", "variants", "variant", "sizes", "size",
     "showing", "shown", "previous", "last", "mentioned", "selected", "remembered",
     "sabko", "inko", "unko", "isko", "usko", "unke", "inke",
+    "category", "categories", "subcategory", "subcategories", "section", "sections", "tab", "page",
     # Devanagari fillers
     "के", "जार्विस", "बॉट", "भाई", "सुनो", "ज़रा", "जरा", "का", "की", "के", "को", "से", "में",
     "पर", "कर", "करो", "करदो", "कीजिए", "करा", "दो", "देना", "दीजिए", "रखो", "रख", "सेट",
@@ -652,6 +700,75 @@ def _token_matches_word_strict(qw: str, hw: str) -> Tuple[bool, float]:
         if r >= 0.80:
             return True, r
     return False, 0.0
+
+
+def _detect_navigation_tab(text: str) -> Tuple[Optional[str], Optional[str], str]:
+    """Detect if the user wants to navigate to an Admin tab, plus any trailing task clause.
+
+    Returns (tab_key, tab_label, remaining_command_text).
+    """
+    tl = text.strip()
+    if not _NAV_VERB_RE.search(tl):
+        # Also allow bare "<tab> tab" / "<tab> section" (e.g. "displayer tab", "shutdown mode")
+        if not re.search(r"\b(?:tab|section|screen|page|panel)\b", tl, re.IGNORECASE):
+            # And direct store close/reopen shortcuts
+            if not re.search(r"\b(?:shut\s*down\s+(?:the\s+)?store|close\s+(?:the\s+)?store|reopen\s+(?:the\s+)?store)\b", tl, re.IGNORECASE):
+                return None, None, text
+
+    # Avoid treating "mark X out of stock" or "hide X" without nav verb as tab navigation
+    if not _NAV_VERB_RE.search(tl) and re.search(r"\b(out\s+of\s+stock|in\s+stock|increase|decrease|set|discount|hide|show|price|rate)\b", tl, re.IGNORECASE):
+        return None, None, text
+
+    # Split "land me to displayer tab AND hide Amul butter"
+    m_split = re.split(r"\s+(?:and|aur|ani|then|phir|और|आणि)\s+", tl, maxsplit=1, flags=re.IGNORECASE)
+    nav_part = m_split[0]
+    task_part = m_split[1].strip() if len(m_split) > 1 else ""
+
+    for tab_key, tab_label, patterns in _TAB_ALIASES:
+        # Avoid matching generic "stock" inside "out of stock"
+        if tab_key == "inventory" and re.search(r"\b(out\s+of\s+stock|in\s+stock)\b", nav_part, re.IGNORECASE):
+            continue
+        if any(re.search(pat, nav_part, re.IGNORECASE) for pat in patterns):
+            return tab_key, tab_label, task_part
+
+    # If the nav verb appeared with "and <task>", check whole sentence once
+    if task_part:
+        for tab_key, tab_label, patterns in _TAB_ALIASES:
+            if any(re.search(pat, tl, re.IGNORECASE) for pat in patterns):
+                return tab_key, tab_label, task_part
+
+    return None, None, text
+
+
+def _detect_strict_category_mode(text: str) -> bool:
+    """Return True when the user explicitly asks to scope strictly to a category/sub-category."""
+    tl = text.lower()
+    return bool(re.search(r"\b(category|sub\s*category|subcategory|only|sirf|keval|फक्त|सिर्फ|केवल|कैटेगरी)\b", tl))
+
+
+def _match_dynamic_subcategory(products: List[dict], query: str) -> Optional[str]:
+    """Match a dynamic sub_category directly from the live catalog (e.g. 'chocolates', 'biscuits', 'soaps')."""
+    if not query:
+        return None
+    q_words = [w for w in re.findall(r"[a-z0-9\u0900-\u097F]+", query.lower()) if w]
+    if not q_words:
+        return None
+    q_str = " ".join(q_words)
+
+    sub_cats = sorted({str(p.get("sub_category") or "").strip() for p in products if str(p.get("sub_category") or "").strip()})
+    # Exact match or simple singular/plural match first
+    for sc in sub_cats:
+        sc_l = sc.lower()
+        if sc_l == q_str or sc_l == q_str + "s" or sc_l + "s" == q_str or sc_l == q_str + "es" or sc_l + "es" == q_str:
+            return sc
+    # Whole-word match inside sub_category when query is a short category name
+    if len(q_words) == 1:
+        qw = q_words[0]
+        pat = rf"\b{re.escape(qw)}s?\b"
+        for sc in sub_cats:
+            if re.search(pat, sc.lower()):
+                return sc
+    return None
 
 
 def _detect_category(query_text: str, raw_text: str, official_categories: List[str]) -> Optional[str]:
@@ -1239,14 +1356,17 @@ def _plan_single_command(
 
     if intent == "unknown":
         msg = (
-            "Samajh nahi aaya. Aise boliye: 'List all Amul butter', 'Increase those by 10', 'Snacks par 10% discount do', ya 'Today's sales'."
+            "Samajh nahi aaya. Aise boliye: 'Displayer tab kholo', 'Only chocolates category dikhao', 'List all Amul butter', 'Increase those by 10', ya 'Today's sales'."
             if hi else
-            "Didn't catch that. Try: 'List all Amul butter', 'Increase those by 10', 'Give 10% discount on snacks', or 'Today's sales'."
+            "Didn't catch that. Try: 'Take me to the displayer tab', 'Show only chocolates category', 'List all Amul butter', 'Increase those by 10', or 'Today's sales'."
         )
         return {"status": "unknown", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": []}
 
     used_memory = False
     mem_ids = [int(i) for i in (context_product_ids or [])]
+    matched_sub_cat: Optional[str] = None
+    matched_top_cat: Optional[str] = None
+    strict_cat_mode = _detect_strict_category_mode(command_text)
 
     if override_product_id is not None:
         target = [p for p in products if int(p["id"]) == int(override_product_id)]
@@ -1276,14 +1396,37 @@ def _plan_single_command(
         )
         return {"status": "not_found", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": [], "confidence": 0}
     else:
-        effective_scope_all = bool(parsed.get("scope_all")) or intent == "lookup"
-        target, alternatives, confidence = _find_matching_products(
-            products,
-            parsed.get("target_query") or "",
-            parsed.get("unit_filter"),
-            parsed.get("category_filter"),
-            effective_scope_all,
-        )
+        q_clean = parsed.get("target_query") or ""
+        # Check for STRICT sub_category match (e.g. "lookup for only the chocolates category")
+        matched_sub_cat = _match_dynamic_subcategory(products, q_clean)
+        if matched_sub_cat and (strict_cat_mode or intent == "lookup" or bool(parsed.get("scope_all"))):
+            sub_l = matched_sub_cat.lower()
+            target = [
+                p for p in products
+                if str(p.get("sub_category") or "").strip().lower() == sub_l
+            ]
+            if parsed.get("unit_filter"):
+                target = [p for p in target if _unit_matches_product(parsed["unit_filter"], p)]
+            target.sort(key=lambda p: (str(p.get("name") or "").lower(), float(p.get("price") or 0)))
+            alternatives = []
+            confidence = 97 if target else 0
+            # Derive parent category if all items share one (for AdminPage dropdown)
+            parents = {str(p.get("category") or "").strip() for p in target if p.get("category")}
+            if len(parents) == 1:
+                matched_top_cat = next(iter(parents))
+        else:
+            # Top-level category strictly? (e.g. "only dairy category")
+            cat_filter = parsed.get("category_filter")
+            if cat_filter:
+                matched_top_cat = cat_filter
+            effective_scope_all = bool(parsed.get("scope_all")) or intent == "lookup"
+            target, alternatives, confidence = _find_matching_products(
+                products,
+                q_clean,
+                parsed.get("unit_filter"),
+                cat_filter,
+                effective_scope_all,
+            )
 
     if not target:
         q_label = parsed.get("target_query") or parsed.get("category_filter") or command_text
@@ -1293,8 +1436,8 @@ def _plan_single_command(
     if intent == "lookup":
         items = [_slim_product(p) for p in target[:100]]
         label = (
-            context_label if used_memory and context_label
-            else (parsed.get("target_query") or parsed.get("category_filter") or "results")
+            matched_sub_cat if matched_sub_cat
+            else (context_label if used_memory and context_label else (parsed.get("target_query") or parsed.get("category_filter") or "results"))
         )
         count = len(target)
         if count == 1:
@@ -1305,10 +1448,11 @@ def _plan_single_command(
                 f"{first['name']} ({first['unit']}) is {_fmt_rs(first['price'])} (MRP {_fmt_rs(first['mrp'])}). Remembered — say 'increase it by 5' anytime!"
             )
         else:
+            cat_tag = f"category '{label}'" if (matched_sub_cat or matched_top_cat) else f"'{label}'"
             reply = (
-                f"'{label}' ke {count} products mile (memory me save!). Ab boliye: 'in sab ka price 10 badha do' ya 'out of stock karo'."
+                f"{cat_tag} ke {count} products mile (memory me save!). Ab boliye: 'in sab ka price 10 badha do' ya 'displayer me hide karo'."
                 if hi else
-                f"Found {count} products matching '{label}' (remembered!). Now say 'increase those by 10' or 'mark them out of stock'."
+                f"Found {count} products in {cat_tag} (remembered!). Say 'increase those by 10' or 'go to displayer and hide them'."
             )
         return {
             "status": "lookup",
@@ -1322,6 +1466,8 @@ def _plan_single_command(
             "used_memory": used_memory,
             "context_product_ids": [int(p["id"]) for p in target[:100]],
             "context_label": label,
+            "filter_category": matched_top_cat or "",
+            "filter_search": matched_sub_cat or parsed.get("target_query") or "",
         }
 
     changes, warnings = compute_changes(parsed, target)
@@ -1348,6 +1494,15 @@ def _plan_single_command(
     if used_memory and context_label:
         speech = f"[Memory: {context_label}] {speech}"
 
+    # Smart auto-tab routing so owner watches changes happen inside the right admin tab!
+    auto_tab = None
+    if intent == "set_visibility":
+        auto_tab = "visibility"
+    elif intent == "set_stock":
+        auto_tab = "inventory"
+    elif intent == "set_new":
+        auto_tab = "new_products"
+
     return {
         "status": "needs_confirm" if safety_msg else "ready_to_apply",
         "parsed": parsed,
@@ -1359,8 +1514,10 @@ def _plan_single_command(
         "warnings": warnings,
         "alternatives": alternatives,
         "used_memory": used_memory,
+        "navigate_tab": auto_tab,
         "context_product_ids": [int(p["id"]) for p in target[:100]],
-        "context_label": context_label if used_memory else (parsed.get("target_query") or parsed.get("category_filter") or changes[0]["product_name"]),
+        "context_label": context_label if used_memory else (matched_sub_cat or parsed.get("target_query") or parsed.get("category_filter") or changes[0]["product_name"]),
+        "filter_category": matched_top_cat or "",
     }
 
 
@@ -1373,12 +1530,52 @@ def plan_jarvis_action(
     context_product_ids: Optional[List[int]] = None,
     context_label: Optional[str] = None,
 ) -> dict:
-    """Parse single or chained bilingual commands with multi-turn context memory."""
+    """Parse navigation, tab+task combos, single, or chained bilingual commands with memory."""
     if override_product_id is not None:
         return _plan_single_command(
             command_text, products, official_categories, override_product_id, orders,
             context_product_ids=context_product_ids, context_label=context_label,
         )
+
+    # 1. Check Admin Tab Navigation (pure nav OR "open displayer and hide Amul butter")
+    nav_tab, nav_label, trailing_task = _detect_navigation_tab(command_text)
+    if nav_tab:
+        lang = detect_language(command_text)
+        hi = lang in ("hi", "hinglish")
+        if not trailing_task:
+            if nav_tab == "shutdown":
+                reply = (
+                    "Shut Down tab khol diya. Safety ke liye wahan se 1-click toggle dabaiye."
+                    if hi else
+                    "Opened the Shut Down tab. For safety, toggle maintenance mode directly there."
+                )
+            else:
+                reply = (
+                    f"{nav_label} tab khol diya! Ab yahan jo karna hai boliye."
+                    if hi else
+                    f"Landed you on the {nav_label} tab! Tell me what you'd like to do here."
+                )
+            return {
+                "status": "navigate",
+                "parsed": {"intent": "navigate", "tab": nav_tab, "engine": "builtin", "language": lang},
+                "language": lang,
+                "navigate_tab": nav_tab,
+                "navigate_label": nav_label,
+                "reply": reply,
+                "changes": [],
+                "alternatives": [],
+                "matches": [],
+            }
+        # Combo: Navigate + Execute trailing task inside that tab!
+        sub = _plan_single_command(
+            trailing_task, products, official_categories, None, orders,
+            context_product_ids=context_product_ids, context_label=context_label,
+        )
+        sub["navigate_tab"] = nav_tab
+        sub["navigate_label"] = nav_label
+        if sub.get("reply"):
+            sub["reply"] = f"Opened {nav_label}. {sub['reply']}"
+        return sub
 
     parts = _split_chained_commands(command_text)
     if len(parts) == 1:

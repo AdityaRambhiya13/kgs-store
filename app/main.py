@@ -155,13 +155,18 @@ except Exception as e:
 
 
 
+import hmac
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
+if ADMIN_PASSWORD == "admin123":
+    logging.warning("SECURITY: ADMIN_PASSWORD is using the insecure default fallback. Set ADMIN_PASSWORD in environment variables!")
 
 import secrets
 SECRET_KEY     = os.getenv("SECRET_KEY")
 if not SECRET_KEY:
     SECRET_KEY = secrets.token_hex(32)
-    print("WARNING: SECRET_KEY environment variable was not set. Generated a cryptographically secure random session secret key.")
+    logging.warning("SECURITY: SECRET_KEY env var not set. Generated ephemeral session key.")
 
 
 
@@ -210,7 +215,17 @@ def check_rate_limit(request: Request, limit: int, window: int, scope: str):
     key = f"rate_limit:{scope}:{client_ip}"
 
     if len(rate_limit_store) > 10000:
-        rate_limit_store.clear()
+        # Prune expired entries instead of flushing all limits (prevents DoS reset)
+        now_prune = time.time()
+        for k in list(rate_limit_store.keys()):
+            kept = [t for t in rate_limit_store[k] if now_prune - t < 3600]
+            if not kept:
+                rate_limit_store.pop(k, None)
+            else:
+                rate_limit_store[k] = kept
+        if len(rate_limit_store) > 10000:
+            for k in list(rate_limit_store.keys())[:2000]:
+                rate_limit_store.pop(k, None)
 
     current_time = time.time()
 
@@ -227,8 +242,9 @@ def check_rate_limit(request: Request, limit: int, window: int, scope: str):
 
 
 def verify_admin_password(password: str) -> bool:
-    if not password: return False
-    return password.strip() == ADMIN_PASSWORD.strip()
+    if not password:
+        return False
+    return hmac.compare_digest(password.strip(), ADMIN_PASSWORD.strip())
 
 
 
@@ -377,7 +393,7 @@ app.add_middleware(
         "http://localhost:5173",
         "http://localhost:3000"
     ],
-    allow_origin_regex=r"https://.*\.vercel\.app|https://.*\.ketanstores\.in|http://localhost:.*",
+    allow_origin_regex=r"https://kgs-store(-[a-z0-9-]+)?\.vercel\.app|https://.*\.ketanstores\.in|http://localhost:\d+",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -475,15 +491,10 @@ def invalidate_products_cache():
     print("DEBUG: Products memory cache invalidated")
 
 @app.get("/api/products", response_model=List[ProductOut])
-def list_products(request: Request, include_hidden: bool = False):
+def list_products(request: Request):
     check_rate_limit(request, limit=120, window=60, scope="products")
-    products = get_cached_products()
-    
-    # If not explicitly requested to include hidden, filter them out
-    if not include_hidden:
-        products = [p for p in products if p.get("is_visible", True)]
-    
-    print(f"DEBUG: Serving {len(products)} products to endpoint (include_hidden={include_hidden})")
+    # Public catalog endpoint NEVER exposes hidden products
+    products = [p for p in get_cached_products() if p.get("is_visible", True)]
     return products
 
 @app.get("/api/admin/products", response_model=List[ProductOut])
@@ -554,13 +565,24 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
 
 
+    # Deduplicate/aggregate duplicate product_ids so quantity cap cannot be bypassed
+    merged_qty: dict = {}
     for item in order.items:
+        merged_qty[item.product_id] = merged_qty.get(item.product_id, 0) + item.quantity
+    if len(merged_qty) > 100:
+        raise HTTPException(status_code=400, detail="Too many distinct items in one order (max 100)")
 
-        if item.product_id not in products:
+    for pid, qty in merged_qty.items():
+
+        if qty > 100:
+
+            raise HTTPException(status_code=400, detail="Maximum quantity per item is 100.")
+
+        if pid not in products:
 
             raise HTTPException(status_code=400, detail="Product not found")
 
-        product = products[item.product_id]
+        product = products[pid]
 
         if not product.get("is_visible", True):
 
@@ -570,19 +592,19 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
             raise HTTPException(status_code=400, detail=f"Product '{product['name']}' is out of stock.")
 
-        subtotal = product["price"] * item.quantity
+        subtotal = round(float(product["price"]) * qty, 2)
 
-        calculated_total += subtotal
+        calculated_total = round(calculated_total + subtotal, 2)
 
         validated_items.append({
 
-            "product_id": item.product_id,
+            "product_id": pid,
 
             "name": product["name"],
 
             "price": product["price"],
 
-            "quantity": item.quantity,
+            "quantity": qty,
 
             "subtotal": subtotal,
 
@@ -616,6 +638,9 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
 
 
+    if order.delivery_type == "delivery" and not address_str:
+        raise HTTPException(status_code=400, detail="Delivery address is required for home delivery orders.")
+
     token, delivery_otp = await asyncio.to_thread(create_order, phone, validated_items, calculated_total, order.delivery_type, order.delivery_time, address_str, order.payment_method)
 
     response = {"token": token, "total": calculated_total, "status": "Processing", "payment_method": order.payment_method}
@@ -626,24 +651,15 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
 
 
-    # Broadcast new order to WebSocket channels
-
+    # Broadcast new order PII ONLY to authenticated admin channel (never to public customers!)
     try:
-
-        await manager.broadcast_all({
-
+        await manager.broadcast("admin", {
             "type": "new_order",
-
             "token": token,
-
             "customer_name": db_cust.get("name") or "Anonymous User",
-
             "phone": phone
-
         })
-
     except Exception as ws_err:
-
         logging.error(f"WebSocket broadcast error: {ws_err}")
 
 
@@ -660,7 +676,11 @@ async def confirm_payment(order_token: str, request: Request, admin_token: dict 
         raise HTTPException(status_code=404, detail="Order not found")
     if order.get("payment_status") == "paid":
         raise HTTPException(status_code=400, detail="Payment already confirmed for this order")
+    if order.get("status") in ("Cancelled", "Delivered"):
+        raise HTTPException(status_code=400, detail=f"Cannot confirm payment on a {order.get('status')} order")
     plain_otp = await asyncio.to_thread(confirm_payment_and_generate_otp, order_token)
+    if plain_otp is None and order.get("delivery_type") == "delivery":
+        raise HTTPException(status_code=409, detail="Order could not be confirmed (status changed).")
     logging.info(f"ADMIN_ACTION: Payment confirmed for order {order_token} by admin")
     await manager.broadcast_all({"type": "status_update", "token": order_token, "status": "Ready for Pickup"})
     return {"message": "Payment confirmed. Order moved to Ready for Pickup.", "otp_generated": plain_otp is not None}
@@ -674,6 +694,12 @@ async def reject_payment(order_token: str, request: Request, admin: dict = Depen
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     
+    if order.get("payment_method") != "upi":
+        raise HTTPException(status_code=400, detail="Only UPI orders can be payment-rejected")
+    if order.get("payment_status") == "paid":
+        raise HTTPException(status_code=400, detail="Cannot reject an already-paid order")
+    if order.get("status") in ("Cancelled", "Delivered"):
+        raise HTTPException(status_code=400, detail=f"Cannot reject payment on a {order.get('status')} order")
     updated = await asyncio.to_thread(reject_order_payment, order_token)
     if not updated:
         raise HTTPException(status_code=500, detail="Failed to update payment status")
@@ -847,26 +873,31 @@ async def update_status(token: str, body: OrderStatusUpdate, request: Request, a
 
     check_rate_limit(request, limit=60, window=60, scope="admin-orders-update")
 
+    order = await asyncio.to_thread(get_order_by_token, token)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    ALLOWED_TRANSITIONS = {
+        "Processing": {"Ready for Pickup", "Delivered", "Cancelled"},
+        "Ready for Pickup": {"Processing", "Delivered", "Cancelled"},
+        "Delivered": set(),
+        "Cancelled": set(),
+    }
+    current_status = order.get("status", "Processing")
+    if body.status != current_status and body.status not in ALLOWED_TRANSITIONS.get(current_status, set()):
+        raise HTTPException(status_code=400, detail=f"Cannot transition order from '{current_status}' to '{body.status}'.")
+
     if body.status == "Delivered":
-
-        order = await asyncio.to_thread(get_order_by_token, token)
-
-        if not order: raise HTTPException(status_code=404, detail="Order not found")
-
-        if order["delivery_type"] == "delivery" and body.otp != order["delivery_otp"]:
-
-            raise HTTPException(status_code=400, detail="Invalid Delivery OTP")
-
-
+        if order["delivery_type"] == "delivery":
+            expected_otp = str(order.get("delivery_otp") or "")
+            provided_otp = str(body.otp or "")
+            if not expected_otp or not hmac.compare_digest(provided_otp, expected_otp):
+                raise HTTPException(status_code=400, detail="Invalid Delivery OTP")
 
         updated = await asyncio.to_thread(mark_delivered, token)
-
         logging.info(f"ADMIN_ACTION: Order {token} marked DELIVERED by admin")
-
     else:
-
         updated = await asyncio.to_thread(update_order_status, token, body.status)
-
         logging.info(f"ADMIN_ACTION: Order {token} status changed to {body.status} by admin")
 
 
@@ -910,23 +941,19 @@ def admin_login(body: AdminLoginInfo, request: Request):
 def admin_add_product(body: ProductCreate, admin: dict = Depends(get_current_admin)):
 
     product_id = add_product(
-
         name=body.name,
-
         price=body.price,
-
         mrp=body.mrp,
-
         description=body.description,
-
         image_url=body.image_url,
-
         category=body.category,
-
-        base_name=body.base_name,
-
-        unit=body.unit
-
+        sub_category=body.sub_category or "",
+        base_name=body.base_name or "",
+        unit=body.unit,
+        is_visible=body.is_visible,
+        in_stock=body.in_stock,
+        is_newly_launched=body.is_newly_launched,
+        display_order=body.display_order,
     )
 
     if product_id is None:
@@ -1288,44 +1315,54 @@ def reset_pin(body: ResetPinRequest, request: Request):
         
 
     except jwt.ExpiredSignatureError:
-
         raise HTTPException(status_code=400, detail="Reset token expired")
-
-    except Exception:
-
+    except HTTPException:
+        raise
+    except jwt.PyJWTError:
         raise HTTPException(status_code=400, detail="Invalid token")
 
 
 
 @app.websocket("/ws/{channel}")
-
 async def websocket_endpoint(websocket: WebSocket, channel: str):
-
     if channel not in ("customer", "admin"):
-
         await websocket.close(code=4000)
-
         return
 
+    # Require valid admin JWT on /ws/admin
+    if channel == "admin":
+        token = websocket.query_params.get("token", "")
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            if payload.get("role") != "admin":
+                await websocket.close(code=1008)
+                return
+        except jwt.PyJWTError:
+            await websocket.close(code=1008)
+            return
+
     await manager.connect(websocket, channel)
-
     try:
-
         while True:
-
             await websocket.receive_text()
-
     except WebSocketDisconnect:
-
         manager.disconnect(websocket, channel)
 
 
 
 @app.get("/health")
-
 def health_check():
-
-    return {"status": "healthy"}
+    try:
+        from database import get_connection, release_connection
+        conn = get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+        finally:
+            release_connection(conn)
+        return {"status": "healthy", "database": "connected"}
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "database": "disconnected"})
 
 
 
@@ -1859,6 +1896,10 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
                 "used_memory": plan.get("used_memory", False),
                 "context_product_ids": plan.get("context_product_ids", []),
                 "context_label": plan.get("context_label", ""),
+                "navigate_tab": plan.get("navigate_tab"),
+                "navigate_label": plan.get("navigate_label"),
+                "filter_category": plan.get("filter_category", ""),
+                "filter_search": plan.get("filter_search", ""),
             }
         # Needs owner confirmation (large batch or >50% jump or auto_apply=False)
         return {
@@ -1877,9 +1918,13 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             "used_memory": plan.get("used_memory", False),
             "context_product_ids": plan.get("context_product_ids", []),
             "context_label": plan.get("context_label", ""),
+            "navigate_tab": plan.get("navigate_tab"),
+            "navigate_label": plan.get("navigate_label"),
+            "filter_category": plan.get("filter_category", ""),
+            "filter_search": plan.get("filter_search", ""),
         }
 
-    # 7. analytics / lookup / not_found / no_change / unknown / empty
+    # 7. navigate / analytics / lookup / not_found / no_change / unknown / empty
     return {
         "status": status,
         "language": lang,
@@ -1895,6 +1940,10 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
         "used_memory": plan.get("used_memory", False),
         "context_product_ids": plan.get("context_product_ids", []),
         "context_label": plan.get("context_label", ""),
+        "navigate_tab": plan.get("navigate_tab"),
+        "navigate_label": plan.get("navigate_label"),
+        "filter_category": plan.get("filter_category", ""),
+        "filter_search": plan.get("filter_search", ""),
     }
 
 
@@ -1990,9 +2039,10 @@ if os.path.exists(DIST_PATH):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
             
-        # Check if requested file exists in dist (e.g. manifest.json, sw.js)
-        file_path = os.path.join(DIST_PATH, full_path)
-        if full_path and os.path.exists(file_path) and os.path.isfile(file_path):
+        # Check if requested file exists in dist (with path traversal containment check)
+        dist_real = os.path.realpath(DIST_PATH)
+        file_path = os.path.realpath(os.path.join(DIST_PATH, full_path))
+        if full_path and file_path.startswith(dist_real + os.sep) and os.path.exists(file_path) and os.path.isfile(file_path):
             headers = {}
             if full_path == "sw.js":
                 headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
