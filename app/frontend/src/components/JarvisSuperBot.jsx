@@ -11,10 +11,10 @@ import './JarvisSuperBot.css'
 const GRACE_SECONDS = 12
 
 const QUICK_PROMPTS = [
-    'Amul Butter ka price 5 badha do',
-    'Increase all dairy by 5%',
-    'Maggi out of stock karo',
-    'Galat hai',
+    "Today's sales",
+    'Out of stock items',
+    'Snacks par 10% discount do',
+    'Amul Butter 100g 5 badhao aur Maggi out of stock karo',
 ]
 
 function fmtVal(field, val) {
@@ -77,9 +77,13 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
             id: 'welcome',
             role: 'bot',
             status: 'info',
-            text: "Namaste! I'm KGS Jarvis. Speak or type in Hindi, Hinglish, or English — I'll update prices live right in front of you. If anything is wrong, just say 'galat hai' or 'ye wala nahi'!",
+            text: "Namaste! I'm K — your live store AI. Speak or type in English, Hinglish, Hindi, or Marathi. I handle chained commands, MRP discounts, stock, visibility & live sales. If anything looks wrong, just say 'galat hai' or 'ye wala nahi'!",
         },
     ])
+
+    // Terminal-style command history for ArrowUp/ArrowDown recall
+    const [cmdHistory, setCmdHistory] = useState([])
+    const cmdHistIdxRef = useRef(-1)
 
     // Active conversational context for "wrong / undo / not this one / number 2 / haan"
     const [sessionCtx, setSessionCtx] = useState({
@@ -255,6 +259,10 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
 
         if (!opts.silentUserBubble) {
             setMessages(prev => [...prev, { id: `u-${Date.now()}`, role: 'user', text }])
+            if (text) {
+                setCmdHistory(prev => [text, ...prev.filter(x => x !== text)].slice(0, 30))
+                cmdHistIdxRef.current = -1
+            }
         }
 
         const ctx = sessionCtxRef.current
@@ -336,7 +344,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                     },
                 }))
                 followUpListenRef.current = handsFree
-            } else if (res.status === 'lookup') {
+            } else if (res.status === 'lookup' || res.status === 'analytics') {
                 setOrbState('idle')
                 if (onProductsChanged && res.matches?.length) {
                     onProductsChanged(res.matches.map(m => m.id), 'lookup', res.reply)
@@ -359,6 +367,9 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                     status: res.status,
                     text: res.reply,
                     summary: res.summary,
+                    confidence: res.confidence || 0,
+                    chainCount: res.chain_count || 1,
+                    kpis: res.kpis || [],
                     logId: res.log?.id ?? null,
                     changes: res.changes || [],
                     warnings: res.warnings || [],
@@ -379,13 +390,17 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
             })
         } catch (err) {
             setOrbState('idle')
+            const rawErr = err.message || 'Could not process command.'
+            const friendly = rawErr === 'Not Found'
+                ? 'Backend API for K returned 404 — redeploy your Railway backend so the latest endpoints are live.'
+                : rawErr
             setMessages(prev => [
                 ...prev,
                 {
                     id: `e-${Date.now()}`,
                     role: 'bot',
                     status: 'unknown',
-                    text: err.message || 'Could not process command.',
+                    text: friendly,
                 },
             ])
         } finally {
@@ -568,11 +583,11 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
     }
 
     const orbStatusLabel =
-        listening ? 'Listening...' :
-        busy ? 'Thinking...' :
+        listening ? 'K is listening...' :
+        busy ? 'K thinking...' :
         graceRemaining > 0 ? `Live (${Math.ceil(graceRemaining)}s)` :
-        orbState === 'warning' ? 'Waiting...' :
-        'Jarvis AI'
+        orbState === 'warning' ? 'Confirm?' :
+        'K'
 
     return (
         <div className="jarvis-root">
@@ -590,9 +605,9 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                             <div className="jarvis-title-group">
                                 <span className={`jarvis-status-dot ${listening ? 'listening' : orbState}`} />
                                 <div>
-                                    <div className="jarvis-title">KGS JARVIS</div>
+                                    <div className="jarvis-title">K</div>
                                     <div className="jarvis-subtitle">
-                                        {listening ? `Hearing (${lang === 'hi-IN' ? 'Hindi' : 'EN/Hinglish'})...` : 'Live Voice Price & Stock Control'}
+                                        {listening ? `Hearing (${lang === 'hi-IN' ? 'Hindi' : 'EN/HI/MR'})...` : 'Store AI • Voice & Live Ops'}
                                     </div>
                                 </div>
                             </div>
@@ -639,13 +654,13 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                             {view === 'history' ? (
                                 <>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                        <span style={{ fontSize: 12, fontWeight: 700, color: '#cbd5e1' }}>Recent Jarvis Actions</span>
+                                        <span style={{ fontSize: 12, fontWeight: 700, color: '#cbd5e1' }}>Recent K Actions</span>
                                         <button className="jarvis-chip-btn" onClick={loadHistory}>Refresh</button>
                                     </div>
                                     {historyLoading ? (
                                         <div style={{ fontSize: 12, color: '#94a3b8', padding: 12, textAlign: 'center' }}>Loading history...</div>
                                     ) : history.length === 0 ? (
-                                        <div style={{ fontSize: 12, color: '#94a3b8', padding: 12, textAlign: 'center' }}>No Jarvis changes logged yet.</div>
+                                        <div style={{ fontSize: 12, color: '#94a3b8', padding: 12, textAlign: 'center' }}>No actions logged yet.</div>
                                     ) : (
                                         history.map(item => (
                                             <div key={item.id} className={`jarvis-history-card ${item.status === 'reverted' ? 'reverted' : ''}`}>
@@ -681,18 +696,37 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                                         <div key={msg.id} className={`jarvis-msg ${msg.role} ${msg.status || ''}`}>
                                             {msg.role === 'bot' && (
                                                 <div className="jarvis-msg-meta">
-                                                    <span>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                                                         {msg.status === 'applied' ? '● APPLIED LIVE' :
                                                          msg.status === 'needs_confirm' ? '▲ NEEDS CONFIRM' :
                                                          msg.status === 'undone' ? '↺ REVERTED' :
                                                          msg.status === 'disambiguate' ? '? WHICH PRODUCT?' :
+                                                         msg.status === 'analytics' ? '◆ LIVE ANALYTICS' :
                                                          msg.status === 'lookup' ? '🔍 LOOKUP' :
-                                                         'JARVIS'}
+                                                         'K'}
+                                                        {msg.chainCount > 1 && (
+                                                            <span className="jarvis-chain-badge">CHAIN • {msg.chainCount}</span>
+                                                        )}
+                                                        {msg.confidence > 0 && msg.status !== 'analytics' && (
+                                                            <span className="jarvis-conf-badge">{msg.confidence}% MATCH</span>
+                                                        )}
                                                     </span>
                                                     {msg.language && <span>{msg.language.toUpperCase()}</span>}
                                                 </div>
                                             )}
                                             <div>{msg.text}</div>
+
+                                            {/* Live Analytics KPI Grid */}
+                                            {msg.status === 'analytics' && msg.kpis?.length > 0 && (
+                                                <div className="jarvis-kpi-grid">
+                                                    {msg.kpis.map(k => (
+                                                        <div key={k.label} className={`jarvis-kpi-card ${k.tone || ''}`}>
+                                                            <div className="k-l">{k.label}</div>
+                                                            <div className="k-v">{k.value}</div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
 
                                             {/* Applied Diff List + Live Grace Bar */}
                                             {msg.status === 'applied' && msg.changes?.length > 0 && (
@@ -806,8 +840,8 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                                                 </div>
                                             )}
 
-                                            {/* Lookup results */}
-                                            {msg.status === 'lookup' && msg.matches?.length > 0 && (
+                                            {/* Lookup & Analytics product list */}
+                                            {(msg.status === 'lookup' || msg.status === 'analytics') && msg.matches?.length > 0 && (
                                                 <div className="jarvis-diff-list">
                                                     {msg.matches.map(m => (
                                                         <div key={m.id} className="jarvis-diff-row">
@@ -867,9 +901,22 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                             <input
                                 type="text"
                                 className="jarvis-input"
-                                placeholder={lang === 'hi-IN' ? 'बोलें या टाइप करें...' : 'Type or speak command...'}
+                                placeholder={lang === 'hi-IN' ? 'K से बोलें या टाइप करें...' : 'Ask or command K...'}
                                 value={inputText}
                                 onChange={(e) => setInputText(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'ArrowUp' && cmdHistory.length > 0) {
+                                        e.preventDefault()
+                                        const nextIdx = Math.min(cmdHistory.length - 1, cmdHistIdxRef.current + 1)
+                                        cmdHistIdxRef.current = nextIdx
+                                        setInputText(cmdHistory[nextIdx])
+                                    } else if (e.key === 'ArrowDown' && cmdHistIdxRef.current >= 0) {
+                                        e.preventDefault()
+                                        const nextIdx = cmdHistIdxRef.current - 1
+                                        cmdHistIdxRef.current = nextIdx
+                                        setInputText(nextIdx >= 0 ? cmdHistory[nextIdx] : '')
+                                    }
+                                }}
                                 disabled={busy}
                             />
                             <button
@@ -902,7 +949,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                             startListening(false)
                         }
                     }}
-                    title="Open Jarvis Voice SuperBot (Alt+Space to speak)"
+                    title="Open K — Store AI (Alt+Space to speak)"
                 >
                     <span className="jarvis-orb-ring" />
                     <span className="jarvis-orb-core">
@@ -913,7 +960,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                         ) : busy ? (
                             '⚡'
                         ) : (
-                            '🎙'
+                            'K'
                         )}
                     </span>
                 </button>

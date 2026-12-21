@@ -124,12 +124,67 @@
 }
 
 .jarvis-orb-core {
-    font-size: 24px;
+    font-size: 26px;
+    font-weight: 900;
+    letter-spacing: -0.5px;
     line-height: 1;
     z-index: 2;
     display: flex;
     align-items: center;
     justify-content: center;
+    text-shadow: 0 0 14px rgba(125, 211, 252, 0.85);
+}
+
+.jarvis-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.jarvis-kpi-card {
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 9px;
+    padding: 7px 9px;
+}
+
+.jarvis-kpi-card .k-l {
+    font-size: 10px;
+    color: #94a3b8;
+    font-weight: 600;
+}
+
+.jarvis-kpi-card .k-v {
+    font-size: 16px;
+    font-weight: 800;
+    color: #f8fafc;
+    margin-top: 2px;
+}
+
+.jarvis-kpi-card.ok .k-v { color: #34d399; }
+.jarvis-kpi-card.info .k-v { color: #38bdf8; }
+.jarvis-kpi-card.warn .k-v { color: #fbbf24; }
+.jarvis-kpi-card.danger .k-v { color: #fb7185; }
+
+.jarvis-conf-badge {
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.18);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.jarvis-chain-badge {
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(167, 139, 250, 0.2);
+    color: #ddd6fe;
+    border: 1px solid rgba(167, 139, 250, 0.35);
 }
 
 .jarvis-wave-bars {

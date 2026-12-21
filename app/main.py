@@ -1617,12 +1617,19 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
     check_rate_limit(request, limit=120, window=60, scope="admin-jarvis")
     products = get_cached_products()
     official_cats = [c.get("name", "") for c in get_official_categories() if c.get("name")]
+    orders = []
+    if any(k in body.command.lower() for k in ("sale", "revenue", "order", "kamai", "pending", "processing", "overview", "summary", "stats", "आज", "सेल", "ऑर्डर")):
+        try:
+            orders = get_all_orders()
+        except Exception:
+            orders = []
 
     plan = plan_jarvis_action(
         command_text=body.command,
         products=products,
         official_categories=official_cats,
         override_product_id=body.override_product_id,
+        orders=orders,
     )
     status = plan.get("status")
     lang = plan.get("language", detect_language(body.command))
@@ -1826,6 +1833,8 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
                 "status": "applied",
                 "language": lang,
                 "engine": plan["parsed"].get("engine", "builtin"),
+                "confidence": plan.get("confidence", 0),
+                "chain_count": plan.get("chain_count", 1),
                 "log": log,
                 "summary": plan.get("summary", ""),
                 "reply": plan.get("reply", ""),
@@ -1840,6 +1849,8 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             "status": "needs_confirm",
             "language": lang,
             "engine": plan["parsed"].get("engine", "builtin"),
+            "confidence": plan.get("confidence", 0),
+            "chain_count": plan.get("chain_count", 1),
             "action_type": plan["parsed"].get("intent", "price_change"),
             "summary": plan.get("summary", ""),
             "reply": plan.get("reply", ""),
@@ -1849,11 +1860,14 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             "original_command": body.command,
         }
 
-    # 7. lookup / not_found / no_change / unknown / empty
+    # 7. analytics / lookup / not_found / no_change / unknown / empty
     return {
         "status": status,
         "language": lang,
         "engine": plan.get("parsed", {}).get("engine", "builtin"),
+        "confidence": plan.get("confidence", 0),
+        "analytics_type": plan.get("analytics_type"),
+        "kpis": plan.get("kpis", []),
         "reply": plan.get("reply", ""),
         "matches": plan.get("matches", []),
         "changes": plan.get("changes", []),

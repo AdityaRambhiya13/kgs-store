@@ -1,27 +1,26 @@
 # ============================================================
-# jarvis.py — Bilingual (Hindi / Hinglish / English) Admin SuperBot Engine
+# jarvis.py — "K" Bilingual (English / Hinglish / Hindi / Marathi) Store AI Engine
 # ============================================================
-# Understands natural voice or typed commands in English, Hinglish,
-# and Devanagari Hindi — with zero required API keys and optional
-# Gemini API enhancement when GEMINI_API_KEY is configured.
+# Upgraded engine powering "K", the KGS Admin voice & command assistant.
 #
-# Supports:
-#   - Live price / MRP increase, decrease, set (fixed ₹ or %)
-#   - Stock toggles (in stock / out of stock)
-#   - Visibility toggles (show / hide)
-#   - Newly launched flag
-#   - Lookup / price check queries
-#   - Conversational validation loop:
-#       * undo / wrong / galat hai -> reverts last batch immediately
-#       * not this one / ye wala nahi -> reverts & offers alternatives
-#       * number 2 / dusra wala -> applies pending command to option #2
-#       * confirm / haan / pakka -> executes safety-paused batch
-#       * ok / badhiya / thanks -> acknowledges cleanly
+# Key capabilities:
+#   - Multi-command chaining ("Amul butter 5 badhao aur Maggi out of stock karo")
+#   - Price & MRP increase / decrease / set (fixed ₹ or %)
+#   - True MRP-based discounts ("snacks par 10% discount do" -> price from MRP)
+#   - Reset price to MRP ("remove discount on Amul butter")
+#   - Dual MRP+Price updates ("Amul butter MRP 65 aur price 60 kar do")
+#   - Stock toggles (in/out), Visibility (show/hide), Newly Launched (on/off)
+#   - Live Store Analytics ("today's sales", "pending orders", "out of stock items")
+#   - Phonetic & kirana vocabulary (Hindi, Hinglish, Marathi, Devanagari)
+#   - Match confidence score (0-100%) on every match & alternative
+#   - Conversational validation loop: undo/wrong, not_this, select_candidate, confirm, ack
+#   - Optional Gemini LLM upgrade when GEMINI_API_KEY is set
 # ============================================================
 
 import json
 import os
 import re
+from datetime import datetime
 from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Tuple
 
@@ -38,82 +37,119 @@ _WORD_NUMBERS: Dict[str, float] = {
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
     "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
     "twentyfive": 25, "thirty": 30, "forty": 40, "fifty": 50, "hundred": 100,
-    # Hinglish
-    "aadha": 0.5, "adha": 0.5, "dedh": 1.5, "dhai": 2.5,
-    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4,
-    "panch": 5, "paanch": 5, "chhe": 6, "che": 6, "chhah": 6,
-    "saat": 7, "sat": 7, "aath": 8, "ath": 8, "nau": 9,
-    "das": 10, "gyarah": 11, "barah": 12, "pandrah": 15,
-    "bees": 20, "bis": 20, "pachis": 25, "pachchis": 25,
-    "tees": 30, "tis": 30, "chalis": 40, "pachas": 50, "sau": 100,
+    # Hinglish / Marathi
+    "aadha": 0.5, "adha": 0.5, "ardha": 0.5, "dedh": 1.5, "dhai": 2.5,
+    "ek": 1, "do": 2, "don": 2, "teen": 3, "tin": 3, "char": 4, "chaar": 4,
+    "panch": 5, "paanch": 5, "paach": 5, "chhe": 6, "che": 6, "chhah": 6, "saha": 6,
+    "saat": 7, "sat": 7, "aath": 8, "ath": 8, "nau": 9, "nav": 9,
+    "das": 10, "daha": 10, "gyarah": 11, "barah": 12, "pandrah": 15, "pandhra": 15,
+    "bees": 20, "bis": 20, "vis": 20, "pachis": 25, "pachchis": 25,
+    "tees": 30, "tis": 30, "chalis": 40, "pachas": 50, "pannas": 50, "sau": 100, "shambhar": 100,
     # Devanagari
-    "आधा": 0.5, "डेढ़": 1.5, "ढाई": 2.5,
-    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5,
-    "छह": 6, "छे": 6, "सात": 7, "आठ": 8, "नौ": 9, "दस": 10,
-    "पंद्रह": 15, "पन्द्रह": 15, "बीस": 20, "पच्चीस": 25,
-    "तीस": 30, "चालीस": 40, "पचास": 50, "सौ": 100,
+    "आधा": 0.5, "अर्धा": 0.5, "डेढ़": 1.5, "ढाई": 2.5,
+    "एक": 1, "दो": 2, "दोन": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5, "पाच": 5,
+    "छह": 6, "छे": 6, "सहा": 6, "सात": 7, "आठ": 8, "नौ": 9, "नऊ": 9, "दस": 10, "दहा": 10,
+    "पंद्रह": 15, "पन्द्रह": 15, "बीस": 20, "वीस": 20, "पच्चीस": 25,
+    "तीस": 30, "चालीस": 40, "पचास": 50, "पन्नास": 50, "सौ": 100, "शंभर": 100,
 }
 
-# ── Hindi / Hinglish Grocery & Brand Synonyms → English Search Terms ──
+# ── Phonetic & Speech-to-Text Brand Normalization ────────────────
+
+_PHONETIC_FIXES: Dict[str, str] = {
+    "amool": "amul", "amol": "amul", "amull": "amul",
+    "megi": "maggi", "maggie": "maggi", "meggie": "maggi", "magi": "maggi",
+    "jowar": "jwari", "jowari": "jwari", "juwari": "jwari", "juar": "jwari",
+    "bajra": "bajri", "bajaree": "bajri",
+    "ashirwad": "aashirvaad", "ashirvaad": "aashirvaad", "aashirwad": "aashirvaad",
+    "chintale": "chitale", "chitlay": "chitale", "chitaley": "chitale",
+    "parley": "parle", "parla": "parle",
+    "kolgate": "colgate", "colagte": "colgate", "colget": "colgate",
+    "detol": "dettol", "detal": "dettol",
+    "safola": "saffola", "safolla": "saffola",
+    "lifebouy": "lifebuoy", "lifeboy": "lifebuoy",
+    "bornvita": "bournvita", "bonvita": "bournvita",
+    "horlics": "horlicks", "horliks": "horlicks",
+    "britannia": "britannia", "britania": "britannia", "brittania": "britannia",
+    "haldirams": "haldiram", "hld": "haldiram",
+    "kool": "kool", "cool": "kool",
+    "coke": "coca", "pepsy": "pepsi",
+    "tatta": "tata", "taata": "tata",
+    "fortun": "fortune", "forchun": "fortune",
+    "daboor": "dabur", "dabar": "dabur",
+    "chawli": "chawali", "chawlee": "chawali",
+    "vatana": "vatane", "watana": "vatane",
+    "shenga": "shengdana", "sheng": "shengdana",
+    "biskit": "biscuit", "biscut": "biscuit", "biskut": "biscuit", "biskits": "biscuit",
+    "namkin": "namkeen", "namkeens": "namkeen",
+    "chakli": "chakali",
+    "shampu": "shampoo", "shampo": "shampoo",
+    "grm": "g", "gms": "g", "gram": "g", "grams": "g",
+    "kilo": "kg", "kilos": "kg", "kilogram": "kg", "kilograms": "kg",
+    "litre": "l", "liter": "l", "litres": "l", "liters": "l", "ltr": "l",
+    "packet": "pc", "pkt": "pc", "pack": "pc",
+}
+
+# ── Hindi / Hinglish / Marathi Grocery & Brand Synonyms ────────
 
 _PRODUCT_SYNONYMS: Dict[str, str] = {
-    # Devanagari grocery words
-    "दूध": "milk", "दही": "curd", "मक्खन": "butter", "बटर": "butter",
-    "पनीर": "paneer", "चीज़": "cheese", "चीज": "cheese", "घी": "ghee",
-    "चीनी": "sugar", "शक्कर": "sugar", "गुड़": "jaggery", "नमक": "salt",
-    "चावल": "rice", "आटा": "atta", "मैदा": "maida", "बेसन": "besan",
-    "सूजी": "rava", "रवा": "rava", "पोहा": "poha", "दाल": "dal",
-    "चना": "chana", "राजमा": "rajma", "मूंग": "moong", "तुअर": "toor",
-    "उड़द": "urad", "मसूर": "masoor", "तेल": "oil", "साबुदाना": "sabudana",
-    "हल्दी": "haldi", "मिर्च": "chilli", "धनिया": "coriander", "जीरा": "jeera",
-    "राई": "mustard", "काली": "black", "गरम": "garam", "मसाला": "masala",
-    "चाय": "tea", "कॉफी": "coffee", "शहद": "honey",
-    "साबुन": "soap", "शैम्पू": "shampoo", "टूथपेस्ट": "toothpaste",
-    "मंजन": "toothpaste", "सर्फ": "surf", "डिटर्जेंट": "detergent",
-    "ब्रेड": "bread", "बिस्कुट": "biscuit", "नमकीन": "namkeen",
-    "चिप्स": "chips", "चॉकलेट": "chocolate", "मैगी": "maggi",
-    "नूडल्स": "noodles", "पास्ता": "pasta", "सॉस": "sauce",
-    "केचप": "ketchup", "जूस": "juice", "कोल्ड": "cold", "ड्रिंक": "drink",
-    "पानी": "water", "तेज़": "hot", "अगरबत्ती": "agarbatti", "धूप": "dhoop",
-    "कपूर": "camphor", "पूजा": "pooja", "पापड़": "papad", "अचार": "pickle",
-    "सेव": "sev", "मखाना": "makhana", "काजू": "cashew", "बादाम": "almond",
-    "किशमिश": "raisin", "पिस्ता": "pista", "अखरोट": "walnut", "मेवा": "dry fruits",
-    # Devanagari popular Indian brands
+    # Devanagari Hindi & Marathi grocery words
+    "दूध": "milk", "दही": "curd", "ताक": "lassi", "मक्खन": "butter", "लोणी": "butter", "बटर": "butter",
+    "पनीर": "paneer", "चीज़": "cheese", "चीज": "cheese", "घी": "ghee", "तूप": "ghee",
+    "चीनी": "sugar", "शक्कर": "sugar", "साखर": "sugar", "गुड़": "jaggery", "गूळ": "jaggery",
+    "नमक": "salt", "मीठ": "salt", "चावल": "rice", "तांदूळ": "rice",
+    "आटा": "atta", "पीठ": "atta", "गहू": "wheat", "गेहूं": "wheat", "गेहू": "wheat",
+    "ज्वारी": "jwari", "ज्वार": "jwari", "बाजरी": "bajri", "बाजरा": "bajri",
+    "मैदा": "maida", "बेसन": "besan", "सूजी": "rava", "रवा": "rava", "पोहा": "poha", "पोहे": "poha",
+    "दाल": "dal", "डाळ": "dal", "चना": "chana", "हरभरा": "chana", "राजमा": "rajma",
+    "मूंग": "moong", "मूग": "moong", "तुअर": "toor", "तूर": "toor",
+    "उड़द": "urad", "उडीद": "urad", "मसूर": "masoor", "वटाणा": "vatane", "मटर": "vatane",
+    "चवळी": "chawali", "साबुदाना": "sabudana", "साबुदाणा": "sabudana", "शेंगदाणा": "shengdana",
+    "तेल": "oil", "हल्दी": "haldi", "हळद": "haldi", "मिर्च": "chilli", "मिरची": "chilli",
+    "धनिया": "coriander", "जीरा": "jeera", "जिरे": "jeera", "राई": "mustard", "मोहरी": "mustard",
+    "हींग": "hing", "इलायची": "elaichi", "वेलची": "elaichi", "गरम": "garam", "मसाला": "masala",
+    "चाय": "tea", "चहा": "tea", "कॉफी": "coffee", "शहद": "honey", "मध": "honey",
+    "साबुन": "soap", "साबण": "soap", "शैम्पू": "shampoo", "टूथपेस्ट": "toothpaste", "मंजन": "toothpaste",
+    "सर्फ": "surf", "डिटर्जेंट": "detergent", "ब्रेड": "bread", "बिस्कुट": "biscuit",
+    "नमकीन": "namkeen", "चिप्स": "chips", "चॉकलेट": "chocolate", "मैगी": "maggi",
+    "नूडल्स": "noodles", "पास्ता": "pasta", "सॉस": "sauce", "केचप": "ketchup",
+    "जूस": "juice", "पानी": "water", "अगरबत्ती": "agarbatti", "धूप": "dhoop",
+    "कपूर": "camphor", "कापूर": "camphor", "पूजा": "pooja", "पापड़": "papad", "पापड": "papad",
+    "अचार": "pickle", "लोणचे": "pickle", "सेव": "sev", "मखाना": "makhana",
+    "काजू": "cashew", "बादाम": "almond", "किशमिश": "raisin", "मनुके": "raisin",
+    "पिस्ता": "pista", "अखरोट": "walnut", "मेवा": "dry fruits", "नारियल": "coconut", "खोबरे": "coconut",
+    "चकली": "chakali", "भाकरवडी": "bhakarwadi", "लड्डू": "ladu", "लाडू": "ladu",
+    # Devanagari brands
     "अमूल": "amul", "टाटा": "tata", "पार्ले": "parle", "ब्रिटानिया": "britannia",
-    "आशीर्वाद": "aashirvaad", "फॉर्च्यून": "fortune", "मदर": "mother",
-    "डेयरी": "dairy", "डाबर": "dabur", "कोलगेट": "colgate", "लक्स": "lux",
-    "डिटॉल": "dettol", "डिटोल": "dettol", "डव": "dove", "लाइफबॉय": "lifebuoy",
-    "हल्दीराम": "haldiram", "चितळे": "chitale", "चितले": "chitale",
+    "आशीर्वाद": "aashirvaad", "फॉर्च्यून": "fortune", "मदर": "mother", "डेयरी": "dairy",
+    "डाबर": "dabur", "कोलगेट": "colgate", "लक्स": "lux", "डिटॉल": "dettol", "डिटोल": "dettol",
+    "डव": "dove", "लाइफबॉय": "lifebuoy", "हल्दीराम": "haldiram", "चितळे": "chitale", "चितले": "chitale",
     "एवरेस्ट": "everest", "सफोला": "saffola", "लेस": "lays", "कुरकुरे": "kurkure",
     "ओरियो": "oreo", "बोरबॉन": "bourbon", "गुड": "good", "डे": "day",
     "डेरी": "dairy", "मिल्क": "milk", "कैडबरी": "cadbury", "नेस्कैफे": "nescafe",
-    "ब्रू": "bru", "एरियल": "ariel", "टाइड": "tide", "रिन": "rin",
-    "विम": "vim", "हार्पिक": "harpic", "कोक": "coke", "कोका": "coca",
-    "पेप्सी": "pepsi", "स्प्राइट": "sprite", "थम्स": "thums", "अप": "up",
-    "फ्रूटी": "frooti", "माजा": "maaza", "हॉर्लिक्स": "horlicks",
-    "बॉर्नविटा": "bournvita", "पतंजलि": "patanjali", "चिंग्स": "chings",
-    "हिमालया": "himalaya", "क्लीनिक": "clinic", "प्लस": "plus",
-    "क्लोजअप": "closeup", "कंफर्ट": "comfort", "लिज्जत": "lijjat",
+    "ब्रू": "bru", "एरियल": "ariel", "टाइड": "tide", "रिन": "rin", "विम": "vim",
+    "हार्पिक": "harpic", "कोक": "coke", "पेप्सी": "pepsi", "स्प्राइट": "sprite",
+    "फ्रूटी": "frooti", "माजा": "maaza", "हॉर्लिक्स": "horlicks", "बॉर्नविटा": "bournvita",
+    "पतंजलि": "patanjali", "चिंग्स": "chings", "हिमालया": "himalaya", "क्लीनिक": "clinic",
+    "प्लस": "plus", "क्लोजअप": "closeup", "कंफर्ट": "comfort", "लिज्जत": "lijjat",
     "इंडिया": "india", "गेट": "gate", "दावत": "daawat", "कोहिनूर": "kohinoor",
     "गोदरेज": "godrej", "सिनथोल": "cinthol", "मैरी": "marie", "गोल्ड": "gold",
-    # Hinglish grocery words
-    "doodh": "milk", "dudh": "milk", "dahi": "curd", "makkhan": "butter",
-    "makhan": "butter", "cheeni": "sugar", "chini": "sugar", "shakkar": "sugar",
-    "namak": "salt", "chawal": "rice", "chaval": "rice", "aata": "atta",
-    "gehu": "wheat", "gehun": "wheat", "tel": "oil", "chai": "tea",
-    "sabun": "soap", "shampu": "shampoo", "manjan": "toothpaste",
-    "biskit": "biscuit", "biscut": "biscuit", "biskut": "biscuit",
-    "namkin": "namkeen", "mirchi": "chilli", "mirch": "chilli",
-    "dhaniya": "coriander", "kaju": "cashew", "badam": "almond",
-    "kishmish": "raisin", "akhrot": "walnut", "gud": "jaggery",
-    "daal": "dal", "meggie": "maggi", "maggie": "maggi", "megi": "maggi",
-    "detol": "dettol", "kolgate": "colgate", "parley": "parle",
-    "amool": "amul", "tatta": "tata", "ashirwad": "aashirvaad",
-    "ashirvaad": "aashirvaad", "saffola": "saffola", "safola": "saffola",
-    "chings": "chings", "chintale": "chitale",
+    # Hinglish / Marathi Romanized
+    "doodh": "milk", "dudh": "milk", "dahi": "curd", "tak": "lassi",
+    "makkhan": "butter", "makhan": "butter", "loni": "butter",
+    "cheeni": "sugar", "chini": "sugar", "shakkar": "sugar", "sakhar": "sugar",
+    "namak": "salt", "mith": "salt", "chawal": "rice", "chaval": "rice", "tandul": "rice",
+    "aata": "atta", "pith": "atta", "gehu": "wheat", "gehun": "wheat", "gahu": "wheat",
+    "tel": "oil", "tup": "ghee", "chai": "tea", "chaha": "tea",
+    "sabun": "soap", "saban": "soap", "manjan": "toothpaste",
+    "mirchi": "chilli", "mirch": "chilli", "halad": "haldi", "dhaniya": "coriander",
+    "mohari": "mustard", "velchi": "elaichi", "khobra": "coconut", "khobare": "coconut",
+    "kaju": "cashew", "badam": "almond", "kishmish": "raisin", "manuke": "raisin",
+    "akhrot": "walnut", "gud": "jaggery", "gul": "jaggery", "daal": "dal",
+    "pohe": "poha", "lonche": "pickle", "laddu": "ladu",
 }
 
-# Category aliases (English + Hinglish + Devanagari)
+# ── Category Aliases ───────────────────────────────────────────
+
 _CATEGORY_ALIASES: Dict[str, str] = {
     "dairy": "Dairy & Bread", "dairy and bread": "Dairy & Bread", "bread": "Dairy & Bread",
     "milk products": "Dairy & Bread", "डेयरी": "Dairy & Bread",
@@ -135,71 +171,74 @@ _CATEGORY_ALIASES: Dict[str, str] = {
     "misc": "Miscellaneous", "miscellaneous": "Miscellaneous",
 }
 
-# Stopwords / filler words to remove when extracting the product query
+# Filler / wake words (includes "K", "Jarvis", Hindi/Marathi connectors)
 _FILLER_WORDS = {
-    # English
-    "hey", "hi", "hello", "jarvis", "superbot", "bot", "please", "pls", "can", "you",
-    "could", "would", "the", "a", "an", "of", "for", "on", "in", "at", "to", "by", "from",
-    "with", "and", "or", "is", "are", "was", "make", "set", "change", "update", "modify",
-    "increase", "raise", "hike", "up", "bump", "add", "plus", "decrease", "reduce", "lower",
-    "drop", "cut", "minus", "discount", "off", "less", "price", "prices", "rate", "rates",
-    "cost", "mrp", "rupee", "rupees", "rs", "inr", "percent", "percentage", "pct",
-    "mark", "put", "turn", "switch", "show", "hide", "tell", "me", "what", "check", "find",
-    "search", "lookup", "list", "all", "every", "each", "product", "products", "item", "items",
-    "out", "stock", "available", "unavailable", "sold", "visible", "hidden", "invisible",
-    "newly", "launched", "new", "as", "into", "now", "just", "quickly", "currently",
-    # Hinglish
+    # Wake words / English
+    "hey", "hi", "hello", "k", "kay", "ok", "okay", "jarvis", "superbot", "bot", "please", "pls",
+    "can", "you", "could", "would", "the", "a", "an", "of", "for", "on", "in", "at", "to", "by",
+    "from", "with", "and", "or", "is", "are", "was", "be", "make", "set", "change", "update",
+    "modify", "increase", "raise", "hike", "up", "bump", "add", "plus", "decrease", "reduce",
+    "lower", "drop", "cut", "minus", "discount", "discounts", "off", "give", "apply", "remove",
+    "less", "price", "prices", "rate", "rates", "cost", "mrp", "rupee", "rupees", "rs", "inr",
+    "percent", "percentage", "pct", "mark", "put", "turn", "switch", "show", "hide", "tell",
+    "me", "what", "check", "find", "search", "lookup", "list", "all", "every", "each", "product",
+    "products", "item", "items", "out", "stock", "available", "unavailable", "sold", "visible",
+    "hidden", "invisible", "newly", "launched", "new", "as", "into", "now", "just", "quickly",
+    "currently", "sell", "reset", "full",
+    # Hinglish / Marathi
     "bhai", "bhaiya", "yaar", "arey", "arre", "suno", "zara", "jara", "thoda", "ka", "ki",
-    "ke", "ko", "se", "me", "mein", "par", "pe", "pe", "kar", "karo", "kardo", "kijiye",
-    "kr", "krdo", "kro", "do", "de", "dena", "dijiye", "banao", "bana", "rakho", "rakh",
-    "badha", "badhao", "badhana", "bada", "badao", "bda", "bdao", "badho", "uppar", "upar",
-    "mehnga", "mehenga", "mahnga", "zyada", "jyada", "jyaada", "kam", "kum", "ghata",
-    "ghatao", "ghatana", "gira", "sasta", "niche", "neeche", "daam", "dam", "bhav", "bhaav",
-    "keemat", "kimat", "paisa", "paise", "rupaye", "rupaiye", "rupya", "rupay", "rupiye",
-    "pratishat", "sab", "sabhi", "saare", "sare", "pura", "pure", "poora", "poore",
-    "band", "hatao", "hata", "chupa", "chupao", "chhupa", "chhupao", "dikhao", "dikha",
-    "batao", "bata", "kya", "hai", "hain", "kitna", "kitne", "kitni", "khatam", "khtam",
-    "wapas", "vao", "lao", "laao", "le", "chalu", "on", "ho", "gaya", "gayi", "gay",
-    "wala", "wali", "wale", "ek", "ye", "yeh", "wo", "woh", "iska", "iski", "iske",
-    "unka", "unki", "unke", "ab", "abhi", "please", "plz",
+    "ke", "ko", "se", "me", "mein", "par", "pe", "cha", "chi", "che", "la", "madhe", "var",
+    "kar", "karo", "kardo", "kijiye", "kr", "krdo", "kro", "kara", "dya", "do", "de", "dena",
+    "dijiye", "banao", "bana", "rakho", "rakh", "theva", "badha", "badhao", "badhana", "bada",
+    "badao", "bda", "bdao", "badho", "wadha", "wadhava", "uppar", "upar", "mehnga", "mehenga",
+    "mahnga", "zyada", "jyada", "jyaada", "kam", "kum", "kami", "ghata", "ghatao", "ghatana",
+    "gira", "sasta", "niche", "neeche", "daam", "dam", "bhav", "bhaav", "keemat", "kimat",
+    "paisa", "paise", "rupaye", "rupaiye", "rupya", "rupay", "rupiye", "pratishat", "sab",
+    "sabhi", "saare", "sare", "sagle", "sagli", "pura", "pure", "poora", "poore", "band",
+    "hatao", "hata", "chupa", "chupao", "chhupa", "chhupao", "dikhao", "dikha", "dakhva",
+    "batao", "bata", "sanga", "kya", "hai", "hain", "aahe", "ahe", "kitna", "kitne", "kitni",
+    "kiti", "khatam", "khtam", "sampla", "wapas", "lao", "laao", "le", "chalu", "ho", "gaya",
+    "gayi", "gay", "wala", "wali", "wale", "ye", "yeh", "wo", "woh", "iska", "iski", "iske",
+    "unka", "unki", "unke", "ab", "abhi", "plz", "becho", "rakhna", "dono", "both",
     # Devanagari fillers
-    "जार्विस", "बॉट", "भाई", "सुनो", "ज़रा", "जरा", "का", "की", "के", "को", "से", "में",
-    "पर", "कर", "करो", "करदो", "कीजिए", "दो", "देना", "दीजिए", "रखो", "रख", "सेट",
-    "बढ़ा", "बढ़ाओ", "बढ़ाना", "बढा", "बढाओ", "ज्यादा", "ज़्यादा", "महंगा", "महँगा",
-    "कम", "घटा", "घटाओ", "घटाना", "सस्ता", "नीचे", "दाम", "भाव", "कीमत", "प्राइस",
-    "रेट", "एमआरपी", "रुपये", "रुपए", "रुपया", "रुपैया", "पैसे", "प्रतिशत", "परसेंट",
-    "सब", "सभी", "सारे", "पूरा", "पूरे", "बंद", "हटाओ", "छुपाओ", "छुपा", "दिखाओ",
-    "दिखा", "बताओ", "बता", "क्या", "है", "हैं", "कितना", "कितने", "कितनी", "खत्म",
-    "वापस", "लाओ", "चालू", "ऑन", "ऑफ", "आउट", "ऑफ", "स्टॉक", "में", "उपलब्ध",
-    " वाला", "वाला", "वाली", "वाले", "यह", "ये", "वो", "वह", "अब", "अभी",
+    "के", "जार्विस", "बॉट", "भाई", "सुनो", "ज़रा", "जरा", "का", "की", "के", "को", "से", "में",
+    "पर", "कर", "करो", "करदो", "कीजिए", "करा", "दो", "देना", "दीजिए", "रखो", "रख", "सेट",
+    "बढ़ा", "बढ़ाओ", "बढ़ाना", "बढा", "बढाओ", "वाढवा", "ज्यादा", "ज़्यादा", "महंगा", "महँगा",
+    "कम", "कमी", "घटा", "घटाओ", "घटाना", "सस्ता", "नीचे", "दाम", "भाव", "कीमत", "प्राइस",
+    "रेट", "एमआरपी", "रुपये", "रुपए", "रुपया", "रुपैया", "पैसे", "प्रतिशत", "परसेंट", "डिस्काउंट",
+    "छूट", "सब", "सभी", "सारे", "सगळे", "पूरा", "पूरे", "बंद", "हटाओ", "छुपाओ", "छुपा",
+    "दिखाओ", "दिखा", "दाखवा", "बताओ", "बता", "क्या", "है", "हैं", "आहे", "कितना", "कितने",
+    "कितनी", "किती", "खत्म", "वापस", "लाओ", "चालू", "ऑन", "ऑफ", "आउट", "स्टॉक", "उपलब्ध",
+    "वाला", "वाली", "वाले", "यह", "ये", "वो", "वह", "अब", "अभी", "बेचो", "दोनों",
 }
 
-# Conversational control intents
+# ── Conversational Controls ────────────────────────────────────
+
 _UNDO_PATTERNS = [
     r"\b(undo|revert|rollback|take\s+it\s+back|undo\s+that|undo\s+last|cancel\s+that|cancel\s+last)\b",
-    r"\b(galat(\s+hai)?|galt|wapas(\s+karo|\s+le\s+lo|\s+kro|\s+kardo)?|pehle\s+jaisa|pahle\s+jaisa|pichla\s+hatao|ruko|mat\s+karo|cancel|wrong)\b",
+    r"\b(galat(\s+hai)?|galt|wapas(\s+karo|\s+le\s+lo|\s+kro|\s+kardo)?|pehle\s+jaisa|pahle\s+jaisa|pichla\s+hatao|ruko|mat\s+karo|cancel|wrong|chuk|chukla)\b",
     r"\b(no|nope|nah|nahi|nahin|na)\b\s*$",
-    r"(गलत(\s*है)?|वापस(\s*करो)?|पहले\s*जैसा|रुको|मत\s*करो|कैंसल|रद्द|पिछला\s*हटाओ)",
+    r"(गलत(\s*है)?|वापस(\s*करो)?|पहले\s*जैसा|रुको|मत\s*करो|कैंसल|रद्द|पिछला\s*हटाओ|चूक)",
 ]
 
 _NOT_THIS_PATTERNS = [
     r"\b(not\s+this(\s+one)?|wrong\s+(product|item|one)|different\s+(one|product|item)|other\s+one|not\s+that(\s+one)?)\b",
-    r"\b(ye\s+wala\s+nahi|yeh\s+wala\s+nahi|ye\s+nahi|yeh\s+nahi|wo\s+wala\s+nahi|alag\s+wala|galat\s+product|galat\s+item|nahi\s+dusra|nahi\s+doosra)\b",
-    r"(ये\s*वाला\s*नहीं|यह\s*वाला\s*नहीं|ये\s*नहीं|यह\s*नहीं|वो\s*नहीं|अलग\s*वाला|गलत\s*प्रोडक्ट|नहीं\s*दूसरा)",
+    r"\b(ye\s+wala\s+nahi|yeh\s+wala\s+nahi|ye\s+nahi|yeh\s+nahi|wo\s+wala\s+nahi|alag\s+wala|galat\s+product|galat\s+item|nahi\s+dusra|nahi\s+doosra|he\s+nahi)\b",
+    r"(ये\s*वाला\s*नहीं|यह\s*वाला\s*नहीं|ये\s*नहीं|यह\s*नहीं|वो\s*नहीं|अलग\s*वाला|गलत\s*प्रोडक्ट|नहीं\s*दूसरा|हे\s*नाही)",
 ]
 
 _CONFIRM_PATTERNS = [
-    r"^\s*(?:(?:yes|yep|yeah|confirm|confirmed|apply|do\s+it|go\s+ahead|proceed|ok|okay|sure|fine|correct|right|approved|haan|han|ha|hanji|ji|kar\s+do|kardo|krdo|karo|thik\s+hai|theek\s+hai|sahi\s+hai|pakka|bilkul|chalega|done)[\s,!.?]*)+$",
-    r"^\s*(?:(?:हाँ|हां|हा|जी|कर\s*दो|करदो|ठीक\s*है|सही\s*है|पक्का|बिल्कुल|चलेगा)[\s,।!.?]*)+$",
+    r"^\s*(?:(?:yes|yep|yeah|confirm|confirmed|apply|do\s+it|go\s+ahead|proceed|ok|okay|sure|fine|correct|right|approved|haan|han|ha|hanji|ji|ho|hoy|kar\s+do|kardo|krdo|karo|thik\s+hai|theek\s+hai|sahi\s+hai|pakka|bilkul|chalega|done)[\s,!.?]*)+$",
+    r"^\s*(?:(?:हाँ|हां|हा|जी|हो|होय|कर\s*दो|करदो|ठीक\s*है|सही\s*है|पक्का|बिल्कुल|चलेगा)[\s,।!.?]*)+$",
 ]
 
 _ACK_PATTERNS = [
-    r"^\s*(good|great|awesome|perfect|nice|thanks|thank\s+you|cool|sweet|lovely|shabash|badhiya|badiya|achha|accha|mast|bahut\s+badhiya|well\s+done)\b[!. ]*$",
-    r"^\s*(अच्छा|बढ़िया|शाबाश|बहुत\s*बढ़िया|धन्यवाद|शुक्रिया|मस्त)[!।. ]*$",
+    r"^\s*(?:(?:good|great|awesome|perfect|nice|thanks|thank\s+you|cool|sweet|lovely|shabash|badhiya|badiya|achha|accha|mast|chhan|bahut\s+badhiya|well\s+done|super)[\s,!.?]*)+$",
+    r"^\s*(?:(?:अच्छा|बढ़िया|शाबाश|छान|बहुत\s*बढ़िया|धन्यवाद|शुक्रिया|मस्त)[\s,।!.?]*)+$",
 ]
 
 _ORDINALS: Dict[str, int] = {
-    "1": 1, "first": 1, "1st": 1, "one": 1, "pehla": 1, "pahla": 1, "pehli": 1, "पहला": 1, "पहली": 1,
+    "1": 1, "first": 1, "1st": 1, "one": 1, "pehla": 1, "pahla": 1, "pehli": 1, "pahila": 1, "पहला": 1, "पहली": 1, "पहिला": 1,
     "2": 2, "second": 2, "2nd": 2, "two": 2, "dusra": 2, "doosra": 2, "dusri": 2, "दूसरा": 2, "दूसरी": 2,
     "3": 3, "third": 3, "3rd": 3, "three": 3, "teesra": 3, "tisra": 3, "teesri": 3, "तीसरा": 3, "तीसरी": 3,
     "4": 4, "fourth": 4, "4th": 4, "four": 4, "chautha": 4, "chothi": 4, "चौथा": 4,
@@ -207,13 +246,11 @@ _ORDINALS: Dict[str, int] = {
     "6": 6, "sixth": 6, "6th": 6, "chatha": 6, "छठा": 6,
 }
 
-# Safety thresholds
 MAX_AUTO_APPLY_COUNT = 12
 MAX_AUTO_APPLY_PCT_JUMP = 50.0
 
 
 def detect_language(text: str) -> str:
-    """Detect whether command is Devanagari Hindi, Hinglish, or English."""
     if re.search(r"[\u0900-\u097F]", text):
         return "hi"
     hinglish_markers = {
@@ -221,6 +258,7 @@ def detect_language(text: str) -> str:
         "daam", "dam", "bhav", "rupaye", "rupya", "sab", "sabhi", "saare", "galat", "nahi",
         "haan", "han", "theek", "thik", "sahi", "badhiya", "dusra", "doosra", "pehla", "teesra",
         "wapas", "dikhao", "chupa", "batao", "mehnga", "sasta", "khatam", "rakho", "wala",
+        "aaj", "kitni", "kitne", "kaunse", "aur", "par", "becho", "chhan", "wadha",
     }
     words = set(re.findall(r"[a-z]+", text.lower()))
     if words & hinglish_markers:
@@ -229,19 +267,26 @@ def detect_language(text: str) -> str:
 
 
 def _normalize_text(raw: str) -> str:
-    """Normalize digits, symbols, and whitespace."""
     text = raw.translate(_DEVANAGARI_DIGITS).strip()
     text = text.replace("₹", " rs ").replace("%", " % ").replace("％", " % ")
     text = text.replace("प्रतिशत", " % ").replace("परसेंट", " % ").replace("percent", " % ").replace("pct", " % ")
+    # Friendly unit phrases before stripping
+    text = re.sub(r"\b(?:half\s+kg|aadha\s+kilo|adha\s+kilo|ardha\s+kilo)\b", " 500g ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(?:quarter\s+kg|pav\s+kilo|pau\s+kilo)\b", " 250g ", text, flags=re.IGNORECASE)
     text = re.sub(r"[।,;:!?\"'()]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
+    # Strip leading wake word like "Hey K, ..." or "K ..."
+    text = re.sub(r"^(?:hey\s+|hi\s+|ok\s+|okay\s+|hello\s+|suno\s+)?(?:k|jarvis)\b\s*", "", text, flags=re.IGNORECASE).strip()
     return text
 
 
+def _matches_any(text: str, patterns: List[str]) -> bool:
+    tl = text.lower().strip()
+    return any(re.search(p, tl, re.IGNORECASE) for p in patterns)
+
+
 def _extract_selection_index(text: str) -> Optional[int]:
-    """Check if the owner is selecting a numbered option ('number 2', 'dusra wala', '2', etc.)."""
     t = _normalize_text(text).lower().strip()
-    # Direct bare digit / ordinal
     m = re.match(r"^(?:option|number|no|num|item|wala|नंबर|ऑप्शन)?\s*(\d+)(?:\s*(?:wala|wali|number|num|no|वाला|वाली))?$", t)
     if m:
         idx = int(m.group(1))
@@ -262,20 +307,141 @@ def _extract_selection_index(text: str) -> Optional[int]:
     return None
 
 
-def _matches_any(text: str, patterns: List[str]) -> bool:
-    tl = text.lower().strip()
-    return any(re.search(p, tl, re.IGNORECASE) for p in patterns)
+def _detect_analytics_query(text: str) -> Optional[str]:
+    """Detect live store analytics / inventory listing queries."""
+    tl = text.lower()
+    if re.search(r"\b(out\s+of\s+stock\s+(?:items|products|list)|which\s+.*out\s+of\s+stock|kaunse?\s+.*out\s+of\s+stock|stock\s+khatam\s+(?:wale|items|products))\b", tl) or ("आउट ऑफ स्टॉक" in tl and any(w in tl for w in ("कौन", "दिखाओ", "लिस्ट", "कितने"))):
+        return "out_of_stock"
+    if re.search(r"\b(hidden\s+(?:items|products|list)|which\s+.*hidden|chupaye?\s+hue)\b", tl):
+        return "hidden_items"
+    if re.search(r"\b(discounted\s+(?:items|products)|discount\s+wale|offers?\s+list|items\s+on\s+discount)\b", tl):
+        return "discounted_items"
+    if re.search(r"\b(pending\s+orders?|processing\s+orders?|orders?\s+pending|kitne\s+orders?\s+pending|orders?\s+baaki)\b", tl):
+        return "pending_orders"
+    if re.search(r"\b(today'?s?\s+(?:sales?|revenue|orders?|income)|aaj\s+ki\s+(?:sale|sales|kamai|income)|aaj\s+ke\s+orders?|how\s+many\s+orders?\s+today|revenue\s+today)\b", tl) or ("आज" in tl and any(w in tl for w in ("सेल", "कमाई", "ऑर्डर", "बिक्री"))):
+        return "today_sales"
+    if re.search(r"\b(total\s+products?|how\s+many\s+products?|kitne\s+products?|catalog\s+stats?|store\s+summary|store\s+status|overview)\b", tl):
+        return "store_overview"
+    return None
+
+
+def compute_analytics_response(query_type: str, products: List[dict], orders: Optional[List[dict]], lang: str) -> dict:
+    """Compute live analytics card payload from current products + orders."""
+    hi = lang in ("hi", "hinglish")
+    orders = orders or []
+    today_prefix = datetime.now().strftime("%Y-%m-%d")
+
+    total_products = len(products)
+    out_of_stock = [p for p in products if not p.get("in_stock", True)]
+    hidden_items = [p for p in products if not p.get("is_visible", True)]
+    discounted = [p for p in products if float(p.get("mrp") or 0) > float(p.get("price") or 0)]
+
+    non_cancelled = [o for o in orders if str(o.get("status", "")) != "Cancelled"]
+    today_orders = [o for o in non_cancelled if str(o.get("timestamp", "")).startswith(today_prefix)]
+    today_revenue = round(sum(float(o.get("total") or 0) for o in today_orders), 2)
+    pending_orders = [o for o in non_cancelled if str(o.get("status", "")) == "Processing"]
+    ready_orders = [o for o in non_cancelled if str(o.get("status", "")) == "Ready for Pickup"]
+
+    if query_type == "out_of_stock":
+        reply = (
+            f"Abhi {len(out_of_stock)} products out of stock hain." if hi
+            else f"Currently {len(out_of_stock)} products are out of stock."
+        )
+        return {
+            "status": "analytics",
+            "analytics_type": query_type,
+            "language": lang,
+            "reply": reply,
+            "kpis": [
+                {"label": "Out of Stock", "value": str(len(out_of_stock)), "tone": "danger"},
+                {"label": "In Stock", "value": str(total_products - len(out_of_stock)), "tone": "ok"},
+            ],
+            "matches": [_slim_product(p) for p in out_of_stock[:12]],
+            "changes": [],
+            "alternatives": [],
+        }
+
+    if query_type == "hidden_items":
+        reply = (
+            f"Abhi {len(hidden_items)} products hidden hain." if hi
+            else f"Currently {len(hidden_items)} products are hidden from customers."
+        )
+        return {
+            "status": "analytics",
+            "analytics_type": query_type,
+            "language": lang,
+            "reply": reply,
+            "kpis": [
+                {"label": "Hidden", "value": str(len(hidden_items)), "tone": "warn"},
+                {"label": "Visible", "value": str(total_products - len(hidden_items)), "tone": "ok"},
+            ],
+            "matches": [_slim_product(p) for p in hidden_items[:12]],
+            "changes": [],
+            "alternatives": [],
+        }
+
+    if query_type == "discounted_items":
+        reply = (
+            f"Abhi {len(discounted)} products par discount chal raha hai." if hi
+            else f"Currently {len(discounted)} products have an active discount below MRP."
+        )
+        return {
+            "status": "analytics",
+            "analytics_type": query_type,
+            "language": lang,
+            "reply": reply,
+            "kpis": [
+                {"label": "On Discount", "value": str(len(discounted)), "tone": "ok"},
+                {"label": "Full MRP", "value": str(total_products - len(discounted)), "tone": "info"},
+            ],
+            "matches": [_slim_product(p) for p in discounted[:12]],
+            "changes": [],
+            "alternatives": [],
+        }
+
+    # Sales / pending / overview
+    rev_fmt = f"₹{int(today_revenue):,}" if today_revenue.is_integer() else f"₹{today_revenue:,.2f}"
+    if query_type == "pending_orders":
+        reply = (
+            f"Abhi {len(pending_orders)} orders Processing me hain aur {len(ready_orders)} Ready hain." if hi
+            else f"You have {len(pending_orders)} Processing orders and {len(ready_orders)} Ready for Pickup."
+        )
+    elif query_type == "today_sales":
+        reply = (
+            f"Aaj {len(today_orders)} orders aaye hain, total sales {rev_fmt}." if hi
+            else f"Today: {len(today_orders)} orders totaling {rev_fmt}."
+        )
+    else:
+        reply = (
+            f"Store summary: {total_products} products ({len(out_of_stock)} out of stock), aaj {len(today_orders)} orders ({rev_fmt})." if hi
+            else f"Store summary: {total_products} products ({len(out_of_stock)} out of stock), {len(today_orders)} orders today ({rev_fmt})."
+        )
+
+    return {
+        "status": "analytics",
+        "analytics_type": query_type,
+        "language": lang,
+        "reply": reply,
+        "kpis": [
+            {"label": "Today Sales", "value": rev_fmt, "tone": "ok"},
+            {"label": "Today Orders", "value": str(len(today_orders)), "tone": "info"},
+            {"label": "Processing", "value": str(len(pending_orders)), "tone": "warn"},
+            {"label": "Out of Stock", "value": str(len(out_of_stock)), "tone": "danger" if out_of_stock else "ok"},
+        ],
+        "matches": [],
+        "changes": [],
+        "alternatives": [],
+    }
 
 
 def _extract_unit(text: str) -> Tuple[Optional[str], str]:
-    """Extract pack size / unit filter like 500g, 1kg, 200ml, 1L, 100 gm."""
-    pattern = r"\b(\d+(?:\.\d+)?)\s*(kgs?|grams?|gms?|gm|g|ltrs?|litres?|liters?|ltr|l|ml|pcs?|pieces?)\b"
+    pattern = r"\b(\d+(?:\.\d+)?)\s*(kgs?|kilograms?|kilos?|grams?|grms?|gms?|gm|g|ltrs?|litres?|liters?|ltr|l|ml|pcs?|pieces?|packets?|pkts?)\b"
     m = re.search(pattern, text, re.IGNORECASE)
     if not m:
         return None, text
     qty = m.group(1)
     u = m.group(2).lower()
-    if u.startswith("kg"):
+    if u.startswith("k"):
         norm_unit = f"{qty}kg"
     elif u.startswith("g"):
         norm_unit = f"{qty}g"
@@ -290,12 +456,10 @@ def _extract_unit(text: str) -> Tuple[Optional[str], str]:
 
 
 def _unit_matches_product(unit_filter: str, product: dict) -> bool:
-    """Flexible comparison between extracted unit (e.g. '500g', '1l') and product name/unit."""
     if not unit_filter:
         return True
     p_unit = str(product.get("unit") or "").lower().replace(" ", "")
     p_name = str(product.get("name") or "").lower().replace(" ", "")
-    # Canonicalize numeric + unit
     uf_m = re.match(r"^(\d+(?:\.\d+)?)([a-z]+)$", unit_filter.lower())
     if not uf_m:
         return unit_filter in p_unit or unit_filter in p_name
@@ -331,31 +495,25 @@ def _unit_matches_product(unit_filter: str, product: dict) -> bool:
 
 
 def _extract_numeric_value(text_without_unit: str) -> Tuple[Optional[float], bool, str]:
-    """Extract numeric change amount and whether it is a percentage."""
     tl = text_without_unit.lower()
-    # Check numeric + % first
     m_pct = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", tl)
     if m_pct:
         val = float(m_pct.group(1))
         cleaned = tl[:m_pct.start()] + " " + tl[m_pct.end():]
         return val, True, re.sub(r"\s+", " ", cleaned).strip()
 
-    # Check bare numeric value (prefer value near action/currency keywords if multiple exist)
     nums = list(re.finditer(r"(?<![a-z0-9])(\d+(?:\.\d+)?)(?![a-z0-9])", tl))
     if nums:
-        # Pick the last standalone number if multiple (usually "parle g 10 ka price 12 karo" -> 12)
         m = nums[-1]
         val = float(m.group(1))
         cleaned = tl[:m.start()] + " " + tl[m.end():]
         return val, False, re.sub(r"\s+", " ", cleaned).strip()
 
-    # Fallback: Hindi/English word numbers ("paanch rupaye badha do", "das percent")
     is_pct = "%" in tl
     tokens = tl.split()
     for i in range(len(tokens) - 1, -1, -1):
         tok = tokens[i]
         if tok in _WORD_NUMBERS:
-            # Avoid turning "ek" into a price change when it's just "ek product" unless near currency/%
             val = float(_WORD_NUMBERS[tok])
             del tokens[i]
             return val, is_pct, " ".join(tokens)
@@ -364,7 +522,6 @@ def _extract_numeric_value(text_without_unit: str) -> Tuple[Optional[float], boo
 
 
 def _translate_and_clean_query(raw_text: str) -> str:
-    """Translate Hindi/Hinglish product words to English & strip command fillers."""
     tokens = raw_text.lower().split()
     out = []
     for tok in tokens:
@@ -374,16 +531,18 @@ def _translate_and_clean_query(raw_text: str) -> str:
             mapped = _PRODUCT_SYNONYMS[tok]
             if mapped not in _FILLER_WORDS:
                 out.append(mapped)
+        elif tok in _PHONETIC_FIXES:
+            mapped = _PHONETIC_FIXES[tok]
+            if mapped not in _FILLER_WORDS:
+                out.append(mapped)
         elif re.match(r"^[a-z0-9&-]+$", tok):
             out.append(tok)
         elif re.search(r"[\u0900-\u097F]", tok):
-            # Keep unknown Devanagari token only if not filler
             out.append(tok)
     return " ".join(out).strip()
 
 
 def _detect_field(text: str) -> str:
-    """Determine whether the command targets 'price', 'mrp', or 'both'."""
     tl = text.lower()
     has_mrp = bool(re.search(r"\b(mrp|एमआरपी)\b", tl))
     has_price = bool(re.search(r"\b(price|prices|rate|rates|daam|dam|bhav|bhaav|keemat|kimat|दाम|भाव|कीमत|प्राइस|रेट)\b", tl))
@@ -396,22 +555,27 @@ def _detect_field(text: str) -> str:
 
 
 def _detect_operation(text: str) -> Tuple[Optional[str], Optional[str]]:
-    """Return (intent_type, op) for price/stock/visibility/lookup commands."""
     tl = text.lower()
 
+    # Reset price to MRP / remove discount
+    if re.search(r"\b(remove\s+discount|no\s+discount|discount\s+hatao|sell\s+at\s+mrp|price\s+to\s+mrp|mrp\s+pe\s+becho|mrp\s+par\s+becho|reset\s+(?:price\s+)?to\s+mrp|full\s+mrp)\b", tl) or ("डिस्काउंट हटाओ" in tl) or ("एमआरपी पर बेचो" in tl):
+        return "price_change", "reset_to_mrp"
+
+    # True MRP-based discount ("snacks par 10% discount do" / "give 5 rupees off on Amul butter")
+    if re.search(r"\b(discount|off|chhut|choot)\b", tl) or any(w in tl for w in ("डिस्काउंट", "छूट")):
+        return "price_change", "discount"
+
     # Stock toggles
-    if re.search(r"\b(out\s+of\s+stock|stock\s+out|stock\s+khatam|khatam|sold\s+out|unavailable|no\s+stock|stock\s+off)\b", tl) or "स्टॉक खत्म" in tl or "आउट ऑफ स्टॉक" in tl or "उपलब्ध नहीं" in tl:
+    if re.search(r"\b(out\s+of\s+stock|stock\s+out|stock\s+khatam|khatam|sampla|sold\s+out|unavailable|no\s+stock|stock\s+off)\b", tl) or any(w in tl for w in ("स्टॉक खत्म", "आउट ऑफ स्टॉक", "उपलब्ध नहीं")):
         return "set_stock", "out"
-    if re.search(r"\b(in\s+stock|back\s+in\s+stock|restock|available|stock\s+on|stock\s+me\s+lao|wapas\s+stock)\b", tl) or "स्टॉक में" in tl or "इन स्टॉक" in tl or "उपलब्ध" in tl:
+    if re.search(r"\b(in\s+stock|back\s+in\s+stock|restock|available|stock\s+on|stock\s+me\s+lao|wapas\s+stock)\b", tl) or any(w in tl for w in ("स्टॉक में", "इन स्टॉक", "उपलब्ध")):
         return "set_stock", "in"
 
     # Visibility toggles
     if re.search(r"\b(hide|hidden|invisible|chupa|chupao|chhupa|chhupao|band\s+karo|hatao|disable)\b", tl) or any(w in tl for w in ("छुपा", "हाइड", "बंद करो", "हटाओ")):
         return "set_visibility", "hide"
-    if re.search(r"\b(unhide|visible|show\s+on\s+store|make\s+visible|dikhao|chalu\s+karo|enable)\b", tl) or any(w in tl for w in ("दिखा", "चालू करो", "विजिबल")):
-        # Note: "show amul butter" without price/visible might be a lookup, handle below
-        if re.search(r"\b(visible|unhide|enable|chalu|on\s+store)\b", tl) or "चालू" in tl:
-            return "set_visibility", "show"
+    if re.search(r"\b(unhide|visible|show\s+on\s+store|make\s+visible|chalu\s+karo|enable)\b", tl) or "चालू" in tl:
+        return "set_visibility", "show"
 
     # Newly launched
     if re.search(r"\b(newly\s+launched|mark\s+.*new|new\s+launch)\b", tl):
@@ -420,20 +584,20 @@ def _detect_operation(text: str) -> Tuple[Optional[str], Optional[str]]:
         return "set_new", "on"
 
     # Price Increase
-    if re.search(r"\b(increase|raise|hike|bump|plus|add|up|badha|badhao|badhana|bada|badao|bda|bdao|badho|mehnga|mehenga|mahnga|zyada|jyada|jyaada|upar|uppar)\b", tl) or any(w in tl for w in ("बढ़ा", "बढा", "ज़्यादा", "ज्यादा", "महंगा", "महँगा")):
+    if re.search(r"\b(increase|raise|hike|bump|plus|add|up|badha|badhao|badhana|bada|badao|bda|bdao|badho|wadha|wadhava|mehnga|mehenga|mahnga|zyada|jyada|jyaada|upar|uppar)\b", tl) or any(w in tl for w in ("बढ़ा", "बढा", "वाढवा", "ज़्यादा", "ज्यादा", "महंगा", "महँगा")):
         return "price_change", "increase"
 
     # Price Decrease
-    if re.search(r"\b(decrease|reduce|lower|drop|cut|minus|discount|off|less|kam|kum|ghata|ghatao|ghatana|gira|sasta|niche|neeche)\b", tl) or any(w in tl for w in ("कम", "घटा", "सस्ता", "गिरा", "डिस्काउंट")):
+    if re.search(r"\b(decrease|reduce|lower|drop|cut|minus|less|kam|kum|kami|ghata|ghatao|ghatana|gira|sasta|niche|neeche)\b", tl) or any(w in tl for w in ("कम", "कमी", "घटा", "सस्ता", "गिरा")):
         return "price_change", "decrease"
 
-    # Lookup / price inquiry (check BEFORE generic "set" to catch "price kya hai")
-    if re.search(r"\b(what|kya|kitna|kitne|kitni|check|lookup|find|search|batao|bata|show|dikhao|tell)\b", tl) or any(w in tl for w in ("क्या है", "कितना", "कितने", "बताओ", "दिखाओ")):
+    # Lookup / price inquiry
+    if re.search(r"\b(what|kya|kitna|kitne|kitni|kiti|check|lookup|find|search|batao|bata|sanga|show|dikhao|dakhva|tell)\b", tl) or any(w in tl for w in ("क्या है", "कितना", "कितने", "किती", "बताओ", "दिखाओ", "दाखवा")):
         if not re.search(r"\d", tl):
             return "lookup", "info"
 
-    # Price Set (explicit "set to", "kar do", "rakho", "change to", "make X 50")
-    if re.search(r"\b(set|change|update|make|modify|kar\s+do|kardo|krdo|rakho|rakh|banao|bana)\b", tl) or any(w in tl for w in ("कर दो", "करदो", "रखो", "सेट")):
+    # Price Set
+    if re.search(r"\b(set|change|update|make|modify|kar\s+do|kardo|krdo|rakho|rakh|theva|banao|bana|kara)\b", tl) or any(w in tl for w in ("कर दो", "करदो", "रखो", "सेट", "करा")):
         return "price_change", "set"
 
     return None, None
@@ -441,33 +605,31 @@ def _detect_operation(text: str) -> Tuple[Optional[str], Optional[str]]:
 
 def _detect_scope_all(text: str) -> bool:
     tl = text.lower()
-    return bool(re.search(r"\b(all|every|each|sab|sabhi|saare|sare|pura|pure|poora|poore|category)\b", tl)) or any(w in tl for w in ("सभी", "सब", "सारे", "पूरे"))
+    return bool(re.search(r"\b(all|every|each|sab|sabhi|saare|sare|sagle|sagli|pura|pure|poora|poore|category)\b", tl)) or any(w in tl for w in ("सभी", "सब", "सारे", "सगळे", "पूरे"))
 
 
 def _detect_category(query_text: str, raw_text: str, official_categories: List[str]) -> Optional[str]:
-    """Match category alias or official category name."""
     tl_raw = raw_text.lower()
     tl_q = query_text.lower()
 
-    # Exact official category name match first
     for cat in official_categories:
         cat_l = cat.lower()
         if cat_l in tl_raw or (tl_q and tl_q == cat_l):
             return cat
 
-    # Alias match (longer phrases first)
     for alias in sorted(_CATEGORY_ALIASES.keys(), key=len, reverse=True):
         if re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", tl_q) or (
             re.search(r"[\u0900-\u097F]", alias) and alias in tl_raw
         ):
-            # Only treat as category if query is essentially that alias or user said "all/sab"
-            if _detect_scope_all(raw_text) or tl_q.strip() == alias or alias in ("dairy", "snacks", "sweet tooth", "cleaning", "personal care", "cold drinks", "beverages", "pooja", "wellness", "masala"):
+            if _detect_scope_all(raw_text) or tl_q.strip() == alias or alias in (
+                "dairy", "snacks", "sweet tooth", "cleaning", "personal care",
+                "cold drinks", "beverages", "pooja", "wellness", "masala",
+            ):
                 return _CATEGORY_ALIASES[alias]
     return None
 
 
 def _score_product(query: str, product: dict, unit_filter: Optional[str]) -> float:
-    """Compute relevance score (0–150) for matching a product against a search query."""
     name = str(product.get("name") or "").lower().strip()
     base = str(product.get("base_name") or "").lower().strip()
     cat = str(product.get("category") or "").lower().strip()
@@ -478,10 +640,9 @@ def _score_product(query: str, product: dict, unit_filter: Optional[str]) -> flo
 
     score = 0.0
     if unit_filter and _unit_matches_product(unit_filter, product):
-        score += 35.0
+        score += 38.0
     elif unit_filter:
-        # Penalize wrong pack size heavily when user specified a size!
-        score -= 40.0
+        score -= 42.0
 
     if not query:
         return score
@@ -490,55 +651,56 @@ def _score_product(query: str, product: dict, unit_filter: Optional[str]) -> flo
     if not q_words:
         return score
 
-    # Exact substring match on product name / base name
     if query.lower() == name or query.lower() == base:
-        score += 95.0
+        score += 98.0
     elif query.lower() in name:
-        score += 65.0
+        score += 68.0
     elif query.lower() in base:
-        score += 55.0
+        score += 58.0
     elif query.lower() in sub:
-        score += 35.0
+        score += 36.0
 
     matched_tokens = 0
     for qw in q_words:
         if qw in name_words:
-            score += 22.0
+            score += 24.0
             matched_tokens += 1
         elif qw in hay_words:
-            score += 14.0
+            score += 15.0
             matched_tokens += 1
         elif any(hw.startswith(qw) or qw.startswith(hw) for hw in name_words if len(qw) >= 3 and len(hw) >= 3):
-            score += 12.0
+            score += 13.0
             matched_tokens += 1
         elif qw in name:
-            score += 10.0
+            score += 11.0
             matched_tokens += 1
         else:
-            # Fuzzy word match for voice transcription typos (e.g. "amul" vs "amol", "maggi" vs "magi")
             best_ratio = 0.0
             for hw in name_words:
                 if abs(len(hw) - len(qw)) <= 2 and len(qw) >= 3:
                     r = SequenceMatcher(None, qw, hw).ratio()
                     if r > best_ratio:
                         best_ratio = r
-            if best_ratio >= 0.78:
-                score += best_ratio * 16.0
+            if best_ratio >= 0.76:
+                score += best_ratio * 17.0
                 matched_tokens += 1
-            elif best_ratio >= 0.65:
-                score += best_ratio * 6.0
+            elif best_ratio >= 0.64:
+                score += best_ratio * 7.0
 
-    # All-words match bonus
     if q_words and matched_tokens == len(q_words):
-        score += 25.0
+        score += 28.0
     elif q_words and matched_tokens == 0:
         return -10.0
 
-    # Full-string similarity tiebreaker
     sim = SequenceMatcher(None, query.lower(), name).ratio()
-    score += sim * 15.0
-
+    score += sim * 16.0
     return score
+
+
+def _score_to_confidence(raw_score: float) -> int:
+    """Map raw relevance score to a clean 0–100% confidence badge."""
+    pct = int(round(min(99, max(35, raw_score * 0.72))))
+    return pct
 
 
 def _find_matching_products(
@@ -547,21 +709,24 @@ def _find_matching_products(
     unit_filter: Optional[str],
     category_filter: Optional[str],
     scope_all: bool,
-) -> Tuple[List[dict], List[dict]]:
-    """Return (primary_matches, alternative_matches)."""
+) -> Tuple[List[dict], List[dict], int]:
+    """Return (primary_matches, alternative_matches_with_conf, top_confidence)."""
     pool = products
     if category_filter:
         cat_matches = [p for p in products if str(p.get("category") or "").lower() == category_filter.lower()]
         if cat_matches:
             pool = cat_matches
 
-    # If user said "all dairy" with no extra product query
-    if category_filter and (not query or query.lower() in ("dairy", "snacks", "sweet", "sweets", "cleaning", "personal", "care", "cold", "drinks", "juice", "juices", "pooja", "puja", "wellness", "masala", "home", "lifestyle", "instant", "frozen", "atta", "misc", "miscellaneous")):
+    if category_filter and (not query or query.lower() in (
+        "dairy", "snacks", "sweet", "sweets", "cleaning", "personal", "care",
+        "cold", "drinks", "juice", "juices", "pooja", "puja", "wellness", "masala",
+        "home", "lifestyle", "instant", "frozen", "atta", "misc", "miscellaneous",
+    )):
         filtered = [p for p in pool if _unit_matches_product(unit_filter, p)] if unit_filter else pool
-        return filtered, []
+        return filtered, [], 95 if filtered else 0
 
     if not query and not unit_filter:
-        return [], []
+        return [], [], 0
 
     scored: List[Tuple[float, dict]] = []
     for p in pool:
@@ -570,39 +735,41 @@ def _find_matching_products(
             scored.append((s, p))
 
     scored.sort(key=lambda x: (-x[0], float(x[1].get("price") or 0)))
-
     if not scored:
-        return [], []
+        return [], [], 0
+
+    top_conf = _score_to_confidence(scored[0][0])
 
     if scope_all:
-        # Take all reasonably strong matches
         top_score = scored[0][0]
         threshold = max(32.0, top_score * 0.55)
         primary = [p for s, p in scored if s >= threshold]
-        return primary, []
+        return primary, [], top_conf
 
-    # Single target mode: pick #1 best match & attach up to 5 alternatives
     primary = [scored[0][1]]
-    alternatives = [p for _, p in scored[1:6]]
-    return primary, alternatives
+    alternatives = []
+    for s, p in scored[1:7]:
+        slim = _slim_product(p)
+        slim["confidence"] = _score_to_confidence(s)
+        alternatives.append(slim)
+    return primary, alternatives, top_conf
 
 
 def _optional_gemini_parse(command_text: str, categories: List[str]) -> Optional[dict]:
-    """Optional Gemini REST API parser when GEMINI_API_KEY is set. Falls back gracefully if unset or failed."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
     try:
         prompt = (
-            "You are the command parser for an Indian grocery store admin panel (KGS).\n"
-            "Parse the owner's voice/text command (English, Hinglish, or Hindi) into STRICT JSON only:\n"
+            "You are 'K', the AI command parser for an Indian grocery store admin panel (KGS).\n"
+            "Parse the owner's voice/text command (English, Hinglish, Hindi, or Marathi) into STRICT JSON only:\n"
             "{\n"
             '  "intent": "price_change" | "set_stock" | "set_visibility" | "set_new" | "lookup" | "undo" | "not_this" | "confirm" | "ack",\n'
-            '  "op": "increase" | "decrease" | "set" | "in" | "out" | "show" | "hide" | "on" | "off" | "info" | null,\n'
+            '  "op": "increase" | "decrease" | "set" | "discount" | "reset_to_mrp" | "in" | "out" | "show" | "hide" | "on" | "off" | "info" | null,\n'
             '  "field": "price" | "mrp" | "both" | null,\n'
             '  "value": number | null,\n'
             '  "is_percent": boolean,\n'
-            '  "target_query": string (English product name/brand/keyword translated from Hindi if needed),\n'
+            '  "target_query": string (English product name/brand/keyword),\n'
             '  "unit_filter": string | null (e.g. "500g", "1kg", "200ml", "1l"),\n'
             '  "category_filter": string | null (exact match from categories list if targeting a whole category),\n'
             '  "scope_all": boolean\n'
@@ -629,8 +796,26 @@ def _optional_gemini_parse(command_text: str, categories: List[str]) -> Optional
         return None
 
 
+def _split_chained_commands(raw: str) -> List[str]:
+    """Split multi-command sentences ('X +5 aur Y out of stock') without breaking category names like 'Dairy and Bread'."""
+    norm = _normalize_text(raw)
+    # Protect known category "and" phrases
+    protected = norm
+    protected = re.sub(r"\bdairy\s+and\s+bread\b", "dairy__AND__bread", protected, flags=re.IGNORECASE)
+    protected = re.sub(r"\btea\s+and\s+coffee\b", "tea__AND__coffee", protected, flags=re.IGNORECASE)
+    protected = re.sub(r"\brice\s+and\s+dal\b", "rice__AND__dal", protected, flags=re.IGNORECASE)
+    protected = re.sub(r"\bprice\s+and\s+mrp\b", "price__AND__mrp", protected, flags=re.IGNORECASE)
+    protected = re.sub(r"\bmrp\s+and\s+price\b", "mrp__AND__price", protected, flags=re.IGNORECASE)
+
+    parts = re.split(r"\s+(?:and|aur|ani|और|आणि|then|also|phir|फिर)\s+|;", protected, flags=re.IGNORECASE)
+    cleaned = [p.replace("__AND__", " and ").strip() for p in parts if p.strip()]
+    # Only treat as chained if there are 2+ parts AND each part looks like a command (>= 2 words)
+    if len(cleaned) >= 2 and all(len(p.split()) >= 2 for p in cleaned):
+        return cleaned
+    return [raw]
+
+
 def parse_command(command_text: str, official_categories: Optional[List[str]] = None) -> dict:
-    """Parse a raw Hindi / Hinglish / English command into a structured intent dictionary."""
     raw = (command_text or "").strip()
     lang = detect_language(raw)
     categories = official_categories or list(set(_CATEGORY_ALIASES.values()))
@@ -639,8 +824,10 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
         return {"intent": "empty", "language": lang, "raw": raw}
 
     norm = _normalize_text(raw)
+    if not norm:
+        return {"intent": "ack", "language": lang, "raw": raw}
 
-    # 1. Conversational control intents FIRST (super fast & deterministic)
+    # 1. Conversational controls
     if _matches_any(norm, _NOT_THIS_PATTERNS):
         return {"intent": "not_this", "language": lang, "raw": raw}
     if _matches_any(norm, _UNDO_PATTERNS):
@@ -654,7 +841,12 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
     if sel_idx is not None:
         return {"intent": "select_candidate", "selection_index": sel_idx, "language": lang, "raw": raw}
 
-    # 2. Optional Gemini LLM parser for ultra-complex natural sentences
+    # 2. Live Store Analytics queries
+    analytics_type = _detect_analytics_query(norm)
+    if analytics_type:
+        return {"intent": "analytics", "analytics_type": analytics_type, "language": lang, "raw": raw, "engine": "builtin"}
+
+    # 3. Optional Gemini LLM parser
     llm_parsed = _optional_gemini_parse(raw, categories)
     if llm_parsed:
         llm_parsed["language"] = lang
@@ -662,7 +854,7 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
         llm_parsed["engine"] = "gemini"
         return llm_parsed
 
-    # 3. Built-in zero-cost bilingual parser
+    # 4. Built-in bilingual parser
     unit_filter, without_unit = _extract_unit(norm)
     intent, op = _detect_operation(without_unit)
     field = _detect_field(without_unit)
@@ -671,14 +863,13 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
     value = None
     is_percent = False
     remainder = without_unit
-    if intent == "price_change":
+    if intent == "price_change" and op != "reset_to_mrp":
         value, is_percent, remainder = _extract_numeric_value(without_unit)
 
     target_query = _translate_and_clean_query(remainder)
     category_filter = _detect_category(target_query, norm, categories)
 
     if not intent:
-        # If there's a product match with no explicit action verb, treat as lookup
         if target_query or category_filter:
             intent = "lookup"
             op = "info"
@@ -702,7 +893,6 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
 
 
 def _round_price(val: float) -> float:
-    """Round prices nicely (keep integer if whole, else 2 decimals)."""
     r = round(float(val), 2)
     return float(int(r)) if r.is_integer() else r
 
@@ -712,7 +902,6 @@ def _fmt_rs(val: float) -> str:
 
 
 def compute_changes(parsed: dict, target_products: List[dict]) -> Tuple[List[dict], List[str]]:
-    """Compute exact before/after field diffs and warnings for target products."""
     intent = parsed.get("intent")
     op = parsed.get("op")
     field = parsed.get("field") or "price"
@@ -723,46 +912,73 @@ def compute_changes(parsed: dict, target_products: List[dict]) -> Tuple[List[dic
     warnings: List[str] = []
 
     if intent == "price_change":
+        if op == "reset_to_mrp":
+            for p in target_products:
+                old_price = float(p.get("price") or 0)
+                old_mrp = float(p.get("mrp") or old_price)
+                if old_mrp > 0 and old_mrp != old_price:
+                    changes.append({
+                        "product_id": p["id"],
+                        "product_name": p.get("name", ""),
+                        "unit": p.get("unit", ""),
+                        "category": p.get("category", ""),
+                        "image_url": p.get("image_url", ""),
+                        "before": {"price": old_price},
+                        "after": {"price": _round_price(old_mrp)},
+                    })
+            return changes, warnings
+
         if value is None or value < 0:
             return [], ["No valid price amount found in command."]
-        if op in ("increase", "decrease") and value == 0:
-            return [], ["Price change amount must be greater than 0."]
+        if op in ("increase", "decrease", "discount") and value == 0:
+            return [], ["Amount must be greater than 0."]
 
         for p in target_products:
             old_price = float(p.get("price") or 0)
             old_mrp = float(p.get("mrp") or old_price)
+            if old_mrp <= 0:
+                old_mrp = old_price
             before: Dict[str, float] = {}
             after: Dict[str, float] = {}
 
-            def calc(base_val: float) -> float:
-                if op == "increase":
-                    return base_val * (1.0 + value / 100.0) if is_pct else base_val + value
-                if op == "decrease":
-                    return base_val * (1.0 - value / 100.0) if is_pct else base_val - value
-                return value
-
-            if field in ("price", "both"):
-                new_price = _round_price(calc(old_price))
+            if op == "discount":
+                # True MRP-based discount: keep MRP intact, discount selling price from MRP
+                new_price = _round_price(old_mrp * (1.0 - value / 100.0) if is_pct else old_mrp - value)
                 if new_price <= 0:
-                    warnings.append(f"Skipped {p.get('name')} — new price would be ≤ ₹0.")
+                    warnings.append(f"Skipped {p.get('name')} — discounted price would be ≤ ₹0.")
                     continue
                 if new_price != old_price:
                     before["price"] = old_price
                     after["price"] = new_price
+            else:
+                def calc(base_val: float) -> float:
+                    if op == "increase":
+                        return base_val * (1.0 + value / 100.0) if is_pct else base_val + value
+                    if op == "decrease":
+                        return base_val * (1.0 - value / 100.0) if is_pct else base_val - value
+                    return value
 
-            if field in ("mrp", "both"):
-                new_mrp = _round_price(calc(old_mrp))
-                if new_mrp <= 0:
-                    warnings.append(f"Skipped {p.get('name')} — new MRP would be ≤ ₹0.")
-                    continue
-                if new_mrp != old_mrp:
+                if field in ("price", "both"):
+                    new_price = _round_price(calc(old_price))
+                    if new_price <= 0:
+                        warnings.append(f"Skipped {p.get('name')} — new price would be ≤ ₹0.")
+                        continue
+                    if new_price != old_price:
+                        before["price"] = old_price
+                        after["price"] = new_price
+
+                if field in ("mrp", "both"):
+                    new_mrp = _round_price(calc(old_mrp))
+                    if new_mrp <= 0:
+                        warnings.append(f"Skipped {p.get('name')} — new MRP would be ≤ ₹0.")
+                        continue
+                    if new_mrp != old_mrp:
+                        before["mrp"] = old_mrp
+                        after["mrp"] = new_mrp
+
+                if "price" in after and "mrp" not in after and after["price"] > old_mrp:
                     before["mrp"] = old_mrp
-                    after["mrp"] = new_mrp
-
-            # Keep MRP >= selling price so discount badges stay sensible
-            if "price" in after and "mrp" not in after and after["price"] > old_mrp:
-                before["mrp"] = old_mrp
-                after["mrp"] = after["price"]
+                    after["mrp"] = after["price"]
 
             if after:
                 changes.append({
@@ -824,7 +1040,6 @@ def compute_changes(parsed: dict, target_products: List[dict]) -> Tuple[List[dic
 
 
 def _needs_safety_confirm(parsed: dict, changes: List[dict]) -> Optional[str]:
-    """Return a warning reason string if batch is large/risky and should wait for owner confirmation."""
     lang = parsed.get("language", "en")
     if len(changes) > MAX_AUTO_APPLY_COUNT:
         if lang in ("hi", "hinglish"):
@@ -847,10 +1062,10 @@ def _needs_safety_confirm(parsed: dict, changes: List[dict]) -> Optional[str]:
 
 
 def _build_summary_and_speech(parsed: dict, changes: List[dict], applied: bool) -> Tuple[str, str]:
-    """Return (summary_text, spoken_reply_text)."""
     lang = parsed.get("language", "en")
     hi = lang in ("hi", "hinglish")
     intent = parsed.get("intent")
+    op = parsed.get("op")
     count = len(changes)
 
     if count == 0:
@@ -872,7 +1087,7 @@ def _build_summary_and_speech(parsed: dict, changes: List[dict], applied: bool) 
                 speech = (
                     f"Ho gaya! {name} ka {detail} kar diya. Galat ho to boliye 'galat hai' ya 'ye wala nahi'."
                     if hi else
-                    f"Done! Updated {name}: {detail}. Say 'wrong' to undo, or 'not this one' for other matches."
+                    f"Done! {name}: {detail}. Say 'wrong' to undo, or 'not this one' for other matches."
                 )
             else:
                 speech = f"{name}: {detail}."
@@ -880,19 +1095,15 @@ def _build_summary_and_speech(parsed: dict, changes: List[dict], applied: bool) 
 
         if intent == "set_stock":
             in_s = bool(first["after"].get("in_stock"))
-            state_hi = "in stock" if in_s else "out of stock"
-            summary = f"{name}: {'In Stock' if in_s else 'Out of Stock'}"
-            speech = f"Ho gaya! {name} ko {state_hi} kar diya." if hi else f"Done! Marked {name} as {state_hi}."
+            state = "In Stock" if in_s else "Out of Stock"
+            summary = f"{name}: {state}"
+            speech = f"Ho gaya! {name} ko {state.lower()} kar diya." if hi else f"Done! Marked {name} as {state.lower()}."
             return summary, speech
 
         if intent == "set_visibility":
             vis = bool(first["after"].get("is_visible"))
             summary = f"{name}: {'Visible' if vis else 'Hidden'}"
-            speech = (
-                f"Ho gaya! {name} ko {'dikha diya' if vis else 'chupa diya'}."
-                if hi else
-                f"Done! {name} is now {'visible' if vis else 'hidden'}."
-            )
+            speech = f"Ho gaya! {name} ko {'dikha diya' if vis else 'chupa diya'}." if hi else f"Done! {name} is now {'visible' if vis else 'hidden'}."
             return summary, speech
 
         if intent == "set_new":
@@ -901,26 +1112,22 @@ def _build_summary_and_speech(parsed: dict, changes: List[dict], applied: bool) 
             speech = f"Ho gaya! {name} updated." if hi else f"Done! {name} updated."
             return summary, speech
 
-    # Bulk update summary
     if intent == "price_change":
-        op = parsed.get("op")
-        val = parsed.get("value")
-        unit_sym = "%" if parsed.get("is_percent") else "₹"
-        val_txt = f"{int(val) if float(val).is_integer() else val}{unit_sym}" if unit_sym == "%" else f"₹{int(val) if float(val).is_integer() else val}"
-        summary = f"Updated {count} products ({op} {val_txt})"
+        if op == "reset_to_mrp":
+            summary = f"Reset {count} products to full MRP"
+        else:
+            val = parsed.get("value")
+            val_txt = f"{int(val) if float(val).is_integer() else val}%" if parsed.get("is_percent") else f"₹{int(val) if float(val).is_integer() else val}"
+            summary = f"Updated {count} products ({op} {val_txt})"
         speech = (
-            f"Ho gaya! {count} products ka price update kar diya ({op} {val_txt}). Galat ho to boliye 'undo' ya 'galat hai'."
+            f"Ho gaya! {summary}. Galat ho to boliye 'undo' ya 'galat hai'."
             if hi else
-            f"Done! Updated {count} products ({op} {val_txt}). Say 'wrong' or 'undo' anytime to revert."
+            f"Done! {summary}. Say 'wrong' or 'undo' anytime to revert."
         )
         return summary, speech
 
     summary = f"Updated {count} products"
-    speech = (
-        f"Ho gaya! {count} products update kar diye."
-        if hi else
-        f"Done! Updated {count} products."
-    )
+    speech = f"Ho gaya! {count} products update kar diye." if hi else f"Done! Updated {count} products."
     return summary, speech
 
 
@@ -938,36 +1145,38 @@ def _slim_product(p: dict) -> dict:
     }
 
 
-def plan_jarvis_action(
+def _plan_single_command(
     command_text: str,
     products: List[dict],
     official_categories: Optional[List[str]] = None,
     override_product_id: Optional[int] = None,
+    orders: Optional[List[dict]] = None,
 ) -> dict:
-    """Parse command and produce an execution plan (without modifying the DB)."""
     parsed = parse_command(command_text, official_categories)
     intent = parsed.get("intent")
     lang = parsed.get("language", "en")
     hi = lang in ("hi", "hinglish")
 
-    # Control intents are executed by the route handler using DB/session state
     if intent in ("undo", "not_this", "confirm", "ack", "select_candidate", "empty"):
         return {"status": intent, "parsed": parsed, "language": lang}
 
+    if intent == "analytics":
+        return compute_analytics_response(parsed["analytics_type"], products, orders, lang)
+
     if intent == "unknown":
         msg = (
-            "Samajh nahi aaya. Aise boliye: 'Amul Butter ka price 5 badha do', 'Maggi out of stock karo', ya 'galat hai'."
+            "Samajh nahi aaya. Aise boliye: 'Amul Butter 5 badhao', 'Snacks par 10% discount do', 'Today's sales', ya 'Maggi out of stock'."
             if hi else
-            "Didn't catch that. Try: 'Increase Amul Butter price by 5', 'Set Maggi to 15', or 'Mark Tata Salt out of stock'."
+            "Didn't catch that. Try: 'Increase Amul Butter by 5', 'Give 10% discount on snacks', 'Today's sales', or 'Mark Maggi out of stock'."
         )
         return {"status": "unknown", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": []}
 
-    # Find matching products
     if override_product_id is not None:
         target = [p for p in products if int(p["id"]) == int(override_product_id)]
         alternatives = []
+        confidence = 100
     else:
-        target, alternatives = _find_matching_products(
+        target, alternatives, confidence = _find_matching_products(
             products,
             parsed.get("target_query") or "",
             parsed.get("unit_filter"),
@@ -977,15 +1186,11 @@ def plan_jarvis_action(
 
     if not target:
         q_label = parsed.get("target_query") or parsed.get("category_filter") or command_text
-        msg = (
-            f"'{q_label}' naam ka koi product nahi mila."
-            if hi else
-            f"Couldn't find any product matching '{q_label}'."
-        )
-        return {"status": "not_found", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": []}
+        msg = f"'{q_label}' naam ka koi product nahi mila." if hi else f"Couldn't find any product matching '{q_label}'."
+        return {"status": "not_found", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": [], "confidence": 0}
 
     if intent == "lookup":
-        items = [_slim_product(p) for p in (target + alternatives)[:8]]
+        items = [_slim_product(p) for p in target] + alternatives[:7]
         first = items[0]
         reply = (
             f"{first['name']} ({first['unit']}) ka price {_fmt_rs(first['price'])} hai (MRP {_fmt_rs(first['mrp'])})."
@@ -996,28 +1201,27 @@ def plan_jarvis_action(
             "status": "lookup",
             "parsed": parsed,
             "language": lang,
+            "confidence": confidence,
             "reply": reply,
-            "matches": items,
+            "matches": items[:8],
             "changes": [],
             "alternatives": [],
         }
 
-    # Compute exact diffs
     changes, warnings = compute_changes(parsed, target)
     if not changes:
         reason = warnings[0] if warnings else (
-            "Koi badlav nahi hua — price pehle se hi same hai."
-            if hi else
-            "No changes needed — already at that value."
+            "Koi badlav nahi hua — price pehle se hi same hai." if hi else "No changes needed — already at that value."
         )
         return {
             "status": "no_change",
             "parsed": parsed,
             "language": lang,
+            "confidence": confidence,
             "reply": reason,
             "warnings": warnings,
             "changes": [],
-            "alternatives": [_slim_product(a) for a in alternatives],
+            "alternatives": alternatives,
         }
 
     safety_msg = _needs_safety_confirm(parsed, changes)
@@ -1027,9 +1231,91 @@ def plan_jarvis_action(
         "status": "needs_confirm" if safety_msg else "ready_to_apply",
         "parsed": parsed,
         "language": lang,
+        "confidence": confidence,
         "summary": summary,
         "reply": safety_msg or speech,
         "changes": changes,
         "warnings": warnings,
-        "alternatives": [_slim_product(a) for a in alternatives],
+        "alternatives": alternatives,
+    }
+
+
+def plan_jarvis_action(
+    command_text: str,
+    products: List[dict],
+    official_categories: Optional[List[str]] = None,
+    override_product_id: Optional[int] = None,
+    orders: Optional[List[dict]] = None,
+) -> dict:
+    """Parse single or chained bilingual commands and return a unified execution plan."""
+    if override_product_id is not None:
+        return _plan_single_command(command_text, products, official_categories, override_product_id, orders)
+
+    parts = _split_chained_commands(command_text)
+    if len(parts) == 1:
+        return _plan_single_command(command_text, products, official_categories, None, orders)
+
+    # Multi-command chain!
+    sub_plans = [
+        _plan_single_command(p, products, official_categories, None, orders)
+        for p in parts
+    ]
+    actionable = [sp for sp in sub_plans if sp.get("status") in ("ready_to_apply", "needs_confirm") and sp.get("changes")]
+    if len(actionable) <= 1:
+        # Fall back to single plan if chaining didn't yield 2+ valid actions
+        return _plan_single_command(command_text, products, official_categories, None, orders)
+
+    combined_by_id: Dict[int, dict] = {}
+    warnings: List[str] = []
+    summaries: List[str] = []
+    confs: List[int] = []
+    for sp in actionable:
+        warnings.extend(sp.get("warnings", []))
+        if sp.get("summary"):
+            summaries.append(sp["summary"])
+        if sp.get("confidence"):
+            confs.append(int(sp["confidence"]))
+        for ch in sp["changes"]:
+            pid = int(ch["product_id"])
+            if pid not in combined_by_id:
+                combined_by_id[pid] = {
+                    **ch,
+                    "before": dict(ch["before"]),
+                    "after": dict(ch["after"]),
+                }
+            else:
+                combined_by_id[pid]["before"].update(ch["before"])
+                combined_by_id[pid]["after"].update(ch["after"])
+
+    combined_changes = list(combined_by_id.values())
+    lang = detect_language(command_text)
+    hi = lang in ("hi", "hinglish")
+    any_confirm = any(sp.get("status") == "needs_confirm" for sp in actionable) or len(combined_changes) > MAX_AUTO_APPLY_COUNT
+    avg_conf = int(round(sum(confs) / len(confs))) if confs else 90
+    summary = " • ".join(summaries[:3]) + (f" (+{len(summaries) - 3} more)" if len(summaries) > 3 else "")
+
+    if any_confirm:
+        reply = (
+            f"Chain ({len(actionable)} commands, {len(combined_changes)} products): {summary}. Pakka kar doon?"
+            if hi else
+            f"Chained {len(actionable)} actions ({len(combined_changes)} products): {summary}. Confirm?"
+        )
+    else:
+        reply = (
+            f"Ho gaya! {len(actionable)} kaam ek saath kar diye: {summary}. Galat ho to boliye 'galat hai'."
+            if hi else
+            f"Done! Ran {len(actionable)} chained actions: {summary}. Say 'wrong' to undo all."
+        )
+
+    return {
+        "status": "needs_confirm" if any_confirm else "ready_to_apply",
+        "parsed": {"intent": "chain", "engine": "builtin", "language": lang, "raw": command_text},
+        "language": lang,
+        "confidence": avg_conf,
+        "chain_count": len(actionable),
+        "summary": summary,
+        "reply": reply,
+        "changes": combined_changes,
+        "warnings": warnings,
+        "alternatives": [],
     }
