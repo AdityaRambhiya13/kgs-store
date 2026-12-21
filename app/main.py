@@ -1630,10 +1630,23 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
         official_categories=official_cats,
         override_product_id=body.override_product_id,
         orders=orders,
+        context_product_ids=body.context_product_ids,
+        context_label=body.context_label,
     )
     status = plan.get("status")
     lang = plan.get("language", detect_language(body.command))
     hi = lang in ("hi", "hinglish")
+
+    # 0. Clear context window memory
+    if status == "clear_memory":
+        msg = "Memory clear kar di! Ab naya command boliye." if hi else "Context memory cleared! Ready for a fresh command."
+        return {
+            "status": "memory_cleared",
+            "reply": msg,
+            "language": lang,
+            "context_product_ids": [],
+            "context_label": "",
+        }
 
     # 1. Undo / Wrong
     if status == "undo":
@@ -1843,6 +1856,9 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
                 "alternatives": plan.get("alternatives", []),
                 "updated_product_ids": updated_ids,
                 "original_command": body.command,
+                "used_memory": plan.get("used_memory", False),
+                "context_product_ids": plan.get("context_product_ids", []),
+                "context_label": plan.get("context_label", ""),
             }
         # Needs owner confirmation (large batch or >50% jump or auto_apply=False)
         return {
@@ -1858,6 +1874,9 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             "warnings": plan.get("warnings", []),
             "alternatives": plan.get("alternatives", []),
             "original_command": body.command,
+            "used_memory": plan.get("used_memory", False),
+            "context_product_ids": plan.get("context_product_ids", []),
+            "context_label": plan.get("context_label", ""),
         }
 
     # 7. analytics / lookup / not_found / no_change / unknown / empty
@@ -1873,6 +1892,9 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
         "changes": plan.get("changes", []),
         "warnings": plan.get("warnings", []),
         "alternatives": plan.get("alternatives", []),
+        "used_memory": plan.get("used_memory", False),
+        "context_product_ids": plan.get("context_product_ids", []),
+        "context_label": plan.get("context_label", ""),
     }
 
 

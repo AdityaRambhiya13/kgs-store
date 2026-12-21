@@ -302,6 +302,9 @@ class JarvisCommandRequest(BaseModel):
     pending_action_type: Optional[str] = None
     pending_summary: Optional[str] = None
     pending_changes: Optional[List[dict]] = None
+    context_product_ids: Optional[List[int]] = None
+    context_label: Optional[str] = None
+    conversation_memory: Optional[List[dict]] = None
 
 
 class JarvisApplyRequest(BaseModel):

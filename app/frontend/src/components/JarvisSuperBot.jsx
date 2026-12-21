@@ -85,12 +85,15 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
     const [cmdHistory, setCmdHistory] = useState([])
     const cmdHistIdxRef = useRef(-1)
 
-    // Active conversational context for "wrong / undo / not this one / number 2 / haan"
+    // Active conversational context + multi-turn memory window
     const [sessionCtx, setSessionCtx] = useState({
         lastLogId: null,
         lastCommand: '',
         lastAlternatives: [],
         pendingConfirm: null, // { command, actionType, summary, changes, language }
+        contextProductIds: [],
+        contextLabel: '',
+        conversationMemory: [], // last 12 turns for context window
     })
 
     // Selected IDs when a safety-confirm batch is showing
@@ -279,21 +282,52 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                 pending_action_type: ctx.pendingConfirm?.actionType || null,
                 pending_summary: ctx.pendingConfirm?.summary || null,
                 pending_changes: ctx.pendingConfirm?.changes || null,
+                context_product_ids: ctx.contextProductIds?.length ? ctx.contextProductIds : null,
+                context_label: ctx.contextLabel || null,
+                conversation_memory: (ctx.conversationMemory || []).slice(-12),
             }
             const res = await sendJarvisCommand(payload, adminToken)
             const msgId = `b-${Date.now()}`
 
-            if (res.status === 'applied') {
+            const appendMemory = (prev, nextIds, nextLabel) => {
+                const mem = [
+                    ...(prev.conversationMemory || []),
+                    { role: 'user', text },
+                    { role: 'assistant', text: res.reply || '', status: res.status },
+                ].slice(-12)
+                return {
+                    conversationMemory: mem,
+                    contextProductIds: Array.isArray(nextIds) ? nextIds : prev.contextProductIds,
+                    contextLabel: typeof nextLabel === 'string' ? nextLabel : prev.contextLabel,
+                }
+            }
+
+            if (res.status === 'memory_cleared') {
+                setOrbState('idle')
+                setSessionCtx(prev => ({
+                    ...prev,
+                    contextProductIds: [],
+                    contextLabel: '',
+                    conversationMemory: [],
+                    pendingConfirm: null,
+                }))
+                followUpListenRef.current = false
+            } else if (res.status === 'applied') {
                 playChime('applied')
                 setOrbState('applied')
                 graceLogIdRef.current = res.log?.id ?? null
                 setGraceRemaining(GRACE_SECONDS)
-                setSessionCtx({
+                setSessionCtx(prev => ({
                     lastLogId: res.log?.id ?? null,
                     lastCommand: res.original_command || text,
                     lastAlternatives: res.alternatives || [],
                     pendingConfirm: null,
-                })
+                    ...appendMemory(
+                        prev,
+                        res.context_product_ids?.length ? res.context_product_ids : prev.contextProductIds,
+                        res.context_label || prev.contextLabel,
+                    ),
+                }))
                 if (onProductsChanged) {
                     onProductsChanged(res.updated_product_ids || [], 'applied', res.summary)
                 }
@@ -306,6 +340,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                     ...prev,
                     lastLogId: null,
                     pendingConfirm: null,
+                    ...appendMemory(prev, prev.contextProductIds, prev.contextLabel),
                 }))
                 if (onProductsChanged) {
                     onProductsChanged(res.reverted_product_ids || [], 'reverted', res.reply)
@@ -322,6 +357,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                     lastCommand: res.original_command || prev.lastCommand,
                     lastAlternatives: res.alternatives || [],
                     pendingConfirm: null,
+                    ...appendMemory(prev, prev.contextProductIds, prev.contextLabel),
                 }))
                 if (onProductsChanged && res.reverted_product_ids?.length) {
                     onProductsChanged(res.reverted_product_ids, 'reverted', 'Reverted wrong match')
@@ -342,10 +378,21 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                         changes: res.changes || [],
                         language: res.language || 'en',
                     },
+                    ...appendMemory(
+                        prev,
+                        res.context_product_ids?.length ? res.context_product_ids : prev.contextProductIds,
+                        res.context_label || prev.contextLabel,
+                    ),
                 }))
                 followUpListenRef.current = handsFree
             } else if (res.status === 'lookup' || res.status === 'analytics') {
                 setOrbState('idle')
+                if (res.context_product_ids?.length) {
+                    setSessionCtx(prev => ({
+                        ...prev,
+                        ...appendMemory(prev, res.context_product_ids, res.context_label || text),
+                    }))
+                }
                 if (onProductsChanged && res.matches?.length) {
                     onProductsChanged(res.matches.map(m => m.id), 'lookup', res.reply)
                 }
@@ -881,6 +928,23 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged }) {
                                 </>
                             )}
                         </div>
+
+                        {/* Active Context Window Memory Bar */}
+                        {sessionCtx.contextProductIds?.length > 0 && view === 'chat' && (
+                            <div className="jarvis-memory-bar">
+                                <span>
+                                    🧠 Remembering <strong>{sessionCtx.contextProductIds.length}</strong> product{sessionCtx.contextProductIds.length > 1 ? 's' : ''}
+                                    {sessionCtx.contextLabel ? ` ("${sessionCtx.contextLabel}")` : ''}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setSessionCtx(prev => ({ ...prev, contextProductIds: [], contextLabel: '', conversationMemory: [] }))}
+                                    title="Clear context memory"
+                                >
+                                    Clear ×
+                                </button>
+                            </div>
+                        )}
 
                         {/* Composer */}
                         <form

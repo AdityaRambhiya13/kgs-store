@@ -200,6 +200,11 @@ _FILLER_WORDS = {
     "kiti", "khatam", "khtam", "sampla", "wapas", "lao", "laao", "le", "chalu", "ho", "gaya",
     "gayi", "gay", "wala", "wali", "wale", "ye", "yeh", "wo", "woh", "iska", "iski", "iske",
     "unka", "unki", "unke", "ab", "abhi", "plz", "becho", "rakhna", "dono", "both",
+    "those", "these", "them", "their", "listed", "above", "same", "only", "except",
+    "un", "unhe", "unhein", "in", "inhe", "inhein", "inka", "inki", "inke", "inme",
+    "inmein", "it", "its", "that", "this", "one", "variants", "variant", "sizes", "size",
+    "showing", "shown", "previous", "last", "mentioned", "selected", "remembered",
+    "sabko", "inko", "unko", "isko", "usko", "unke", "inke",
     # Devanagari fillers
     "के", "जार्विस", "बॉट", "भाई", "सुनो", "ज़रा", "जरा", "का", "की", "के", "को", "से", "में",
     "पर", "कर", "करो", "करदो", "कीजिए", "करा", "दो", "देना", "दीजिए", "रखो", "रख", "सेट",
@@ -605,7 +610,48 @@ def _detect_operation(text: str) -> Tuple[Optional[str], Optional[str]]:
 
 def _detect_scope_all(text: str) -> bool:
     tl = text.lower()
-    return bool(re.search(r"\b(all|every|each|sab|sabhi|saare|sare|sagle|sagli|pura|pure|poora|poore|category)\b", tl)) or any(w in tl for w in ("सभी", "सब", "सारे", "सगळे", "पूरे"))
+    return bool(re.search(r"\b(all|every|each|list|variants?|sizes?|sab|sabhi|saare|sare|sagle|sagli|pura|pure|poora|poore|category)\b", tl)) or any(w in tl for w in ("सभी", "सब", "सारे", "सगळे", "पूरे", "लिस्ट"))
+
+
+def _detect_clear_memory(text: str) -> bool:
+    tl = text.lower()
+    return bool(re.search(r"\b(clear\s+memory|forget(\s+all|\s+that|\s+it)?|reset\s+(?:context|memory)|new\s+topic|start\s+fresh|memory\s+clear|bhul\s+jao)\b", tl)) or ("मेमोरी क्लियर" in tl)
+
+
+def _detect_context_reference(text: str, residual_query: str) -> bool:
+    """Return True if the command refers back to previously listed/updated products ('those', 'them', 'un sab', etc.)."""
+    tl = text.lower()
+    has_ref = bool(re.search(
+        r"\b(those(\s+(?:products?|items?|ones?))?|these(\s+(?:products?|items?|ones?))?|them|their|all\s+of\s+them|listed(\s+(?:products?|items?))?|above(\s+(?:products?|items?))?|same(\s+(?:products?|items?))?|remembered|previous(\s+(?:products?|items?))?|mentioned|it|its|"
+        r"un\s+sab(ko)?|unko|unhe|unhein|unka|unki|unke|unme|in\s+sab(ko)?|inko|inhe|inhein|inka|inki|inke|inme|inmein|ye\s+sab(ko)?|wo\s+sab(ko)?|yeh\s+sab(ko)?|woh\s+sab(ko)?|sabko|iska|iski|iske|ise|isko|usko|usse|unse|sab\s+ka)\b",
+        tl,
+    )) or any(w in tl for w in (
+        "उन सब", "उनको", "उन्हें", "उनका", "उनकी", "उनके", "उनमें", "इन सब", "इनको", "इन्हें", "इनका", "इनकी", "इनके", "इनमें",
+        "ये सब", "वो सब", "सबको", "इसका", "इसकी", "इसके", "इसे", "इसको", "उसको",
+    ))
+    if not has_ref:
+        return False
+    cleaned = residual_query.strip()
+    if not cleaned:
+        return True
+    if re.search(r"\b(from\s+(?:those|these|them)|of\s+(?:those|these|them)|inme\s+se|unme\s+se|except|only)\b", tl):
+        return True
+    return False
+
+
+def _token_matches_word_strict(qw: str, hw: str) -> Tuple[bool, float]:
+    """Strict token match that prevents 'butter' matching 'buttermilk', 'milk' matching 'milkshake', etc."""
+    if qw == hw:
+        return True, 1.0
+    if hw == qw + "s" or hw == qw + "es" or qw == hw + "s" or qw == hw + "es":
+        return True, 0.96
+    # Close phonetic typo ONLY when lengths are nearly identical (diff <= 2)
+    # NEVER lets 'butter' match 'buttermilk' (diff 4)!
+    if len(qw) >= 3 and len(hw) >= 3 and abs(len(hw) - len(qw)) <= 2:
+        r = SequenceMatcher(None, qw, hw).ratio()
+        if r >= 0.80:
+            return True, r
+    return False, 0.0
 
 
 def _detect_category(query_text: str, raw_text: str, official_categories: List[str]) -> Optional[str]:
@@ -629,14 +675,20 @@ def _detect_category(query_text: str, raw_text: str, official_categories: List[s
     return None
 
 
-def _score_product(query: str, product: dict, unit_filter: Optional[str]) -> float:
+def _score_product(query: str, product: dict, unit_filter: Optional[str]) -> Tuple[float, bool]:
+    """Return (relevance_score, all_query_words_matched_strictly).
+
+    Strictly prevents compound-word false positives like 'Amul butter' -> 'Amul buttermilk'.
+    """
     name = str(product.get("name") or "").lower().strip()
     base = str(product.get("base_name") or "").lower().strip()
     cat = str(product.get("category") or "").lower().strip()
     sub = str(product.get("sub_category") or "").lower().strip()
-    haystack = f"{name} {base} {sub} {cat}"
-    hay_words = re.findall(r"[a-z0-9]+", haystack)
-    name_words = re.findall(r"[a-z0-9]+", name)
+
+    name_words = re.findall(r"[a-z0-9\u0900-\u097F]+", name)
+    base_words = re.findall(r"[a-z0-9\u0900-\u097F]+", base)
+    sub_words = re.findall(r"[a-z0-9\u0900-\u097F]+", sub)
+    cat_words = re.findall(r"[a-z0-9\u0900-\u097F]+", cat)
 
     score = 0.0
     if unit_filter and _unit_matches_product(unit_filter, product):
@@ -645,56 +697,60 @@ def _score_product(query: str, product: dict, unit_filter: Optional[str]) -> flo
         score -= 42.0
 
     if not query:
-        return score
+        return score, True
 
-    q_words = [w for w in re.findall(r"[a-z0-9\u0900-\u097F]+", query.lower()) if w]
+    q_clean = query.lower().strip()
+    q_words = [w for w in re.findall(r"[a-z0-9\u0900-\u097F]+", q_clean) if w]
     if not q_words:
-        return score
+        return score, True
 
-    if query.lower() == name or query.lower() == base:
-        score += 98.0
-    elif query.lower() in name:
-        score += 68.0
-    elif query.lower() in base:
-        score += 58.0
-    elif query.lower() in sub:
-        score += 36.0
+    # Strict whole-phrase boundary match (\bamul\s+butter\b NEVER hits "amul buttermilk")
+    phrase_pat = r"\b" + r"\s+".join(re.escape(w) for w in q_words) + r"\b"
+    if q_clean == name or q_clean == base:
+        score += 100.0
+    elif re.search(phrase_pat, name):
+        score += 72.0
+    elif re.search(phrase_pat, base):
+        score += 62.0
+    elif re.search(phrase_pat, sub):
+        score += 38.0
 
     matched_tokens = 0
     for qw in q_words:
         if qw in name_words:
-            score += 24.0
+            score += 26.0
             matched_tokens += 1
-        elif qw in hay_words:
-            score += 15.0
+            continue
+        if qw in base_words:
+            score += 22.0
             matched_tokens += 1
-        elif any(hw.startswith(qw) or qw.startswith(hw) for hw in name_words if len(qw) >= 3 and len(hw) >= 3):
-            score += 13.0
+            continue
+        if qw in sub_words:
+            score += 18.0
             matched_tokens += 1
-        elif qw in name:
-            score += 11.0
+            continue
+        if qw in cat_words:
+            score += 14.0
             matched_tokens += 1
-        else:
-            best_ratio = 0.0
-            for hw in name_words:
-                if abs(len(hw) - len(qw)) <= 2 and len(qw) >= 3:
-                    r = SequenceMatcher(None, qw, hw).ratio()
-                    if r > best_ratio:
-                        best_ratio = r
-            if best_ratio >= 0.76:
-                score += best_ratio * 17.0
-                matched_tokens += 1
-            elif best_ratio >= 0.64:
-                score += best_ratio * 7.0
+            continue
+        best_r = 0.0
+        for hw in (name_words + base_words + sub_words):
+            ok, r = _token_matches_word_strict(qw, hw)
+            if ok and r > best_r:
+                best_r = r
+        if best_r >= 0.80:
+            score += best_r * 20.0
+            matched_tokens += 1
 
-    if q_words and matched_tokens == len(q_words):
-        score += 28.0
-    elif q_words and matched_tokens == 0:
-        return -10.0
+    all_matched = matched_tokens == len(q_words)
+    if all_matched:
+        score += 30.0
+    elif matched_tokens == 0:
+        return -10.0, False
 
-    sim = SequenceMatcher(None, query.lower(), name).ratio()
-    score += sim * 16.0
-    return score
+    sim = SequenceMatcher(None, q_clean, name).ratio()
+    score += sim * 14.0
+    return score, all_matched
 
 
 def _score_to_confidence(raw_score: float) -> int:
@@ -728,27 +784,35 @@ def _find_matching_products(
     if not query and not unit_filter:
         return [], [], 0
 
-    scored: List[Tuple[float, dict]] = []
+    strict_matches: List[Tuple[float, dict]] = []
+    partial_matches: List[Tuple[float, dict]] = []
     for p in pool:
-        s = _score_product(query, p, unit_filter)
-        if s >= 20.0:
-            scored.append((s, p))
+        s, all_ok = _score_product(query, p, unit_filter)
+        if s < 20.0:
+            continue
+        if all_ok:
+            strict_matches.append((s, p))
+        else:
+            partial_matches.append((s, p))
 
-    scored.sort(key=lambda x: (-x[0], float(x[1].get("price") or 0)))
+    strict_matches.sort(key=lambda x: (-x[0], float(x[1].get("price") or 0)))
+    partial_matches.sort(key=lambda x: (-x[0], float(x[1].get("price") or 0)))
+
+    # If ANY strict all-words matches exist, NEVER pollute with partial/compound matches!
+    scored = strict_matches if strict_matches else partial_matches
     if not scored:
         return [], [], 0
 
     top_conf = _score_to_confidence(scored[0][0])
 
     if scope_all:
-        top_score = scored[0][0]
-        threshold = max(32.0, top_score * 0.55)
-        primary = [p for s, p in scored if s >= threshold]
+        primary = [p for _, p in scored]
+        primary.sort(key=lambda p: (str(p.get("name") or "").lower(), float(p.get("price") or 0)))
         return primary, [], top_conf
 
     primary = [scored[0][1]]
     alternatives = []
-    for s, p in scored[1:7]:
+    for s, p in scored[1:8]:
         slim = _slim_product(p)
         slim["confidence"] = _score_to_confidence(s)
         alternatives.append(slim)
@@ -828,6 +892,8 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
         return {"intent": "ack", "language": lang, "raw": raw}
 
     # 1. Conversational controls
+    if _detect_clear_memory(norm):
+        return {"intent": "clear_memory", "language": lang, "raw": raw}
     if _matches_any(norm, _NOT_THIS_PATTERNS):
         return {"intent": "not_this", "language": lang, "raw": raw}
     if _matches_any(norm, _UNDO_PATTERNS):
@@ -868,9 +934,10 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
 
     target_query = _translate_and_clean_query(remainder)
     category_filter = _detect_category(target_query, norm, categories)
+    uses_context = _detect_context_reference(norm, target_query)
 
     if not intent:
-        if target_query or category_filter:
+        if target_query or category_filter or uses_context:
             intent = "lookup"
             op = "info"
         else:
@@ -886,6 +953,7 @@ def parse_command(command_text: str, official_categories: Optional[List[str]] = 
         "unit_filter": unit_filter,
         "category_filter": category_filter,
         "scope_all": scope_all,
+        "uses_context": uses_context,
         "language": lang,
         "raw": raw,
         "engine": "builtin",
@@ -1151,37 +1219,70 @@ def _plan_single_command(
     official_categories: Optional[List[str]] = None,
     override_product_id: Optional[int] = None,
     orders: Optional[List[dict]] = None,
+    context_product_ids: Optional[List[int]] = None,
+    context_label: Optional[str] = None,
 ) -> dict:
     parsed = parse_command(command_text, official_categories)
     intent = parsed.get("intent")
     lang = parsed.get("language", "en")
     hi = lang in ("hi", "hinglish")
 
-    if intent in ("undo", "not_this", "confirm", "ack", "select_candidate", "empty"):
+    if intent in ("undo", "not_this", "confirm", "ack", "select_candidate", "empty", "clear_memory"):
         return {"status": intent, "parsed": parsed, "language": lang}
 
     if intent == "analytics":
-        return compute_analytics_response(parsed["analytics_type"], products, orders, lang)
+        res = compute_analytics_response(parsed["analytics_type"], products, orders, lang)
+        if res.get("matches"):
+            res["context_product_ids"] = [int(m["id"]) for m in res["matches"]]
+            res["context_label"] = parsed["analytics_type"].replace("_", " ")
+        return res
 
     if intent == "unknown":
         msg = (
-            "Samajh nahi aaya. Aise boliye: 'Amul Butter 5 badhao', 'Snacks par 10% discount do', 'Today's sales', ya 'Maggi out of stock'."
+            "Samajh nahi aaya. Aise boliye: 'List all Amul butter', 'Increase those by 10', 'Snacks par 10% discount do', ya 'Today's sales'."
             if hi else
-            "Didn't catch that. Try: 'Increase Amul Butter by 5', 'Give 10% discount on snacks', 'Today's sales', or 'Mark Maggi out of stock'."
+            "Didn't catch that. Try: 'List all Amul butter', 'Increase those by 10', 'Give 10% discount on snacks', or 'Today's sales'."
         )
         return {"status": "unknown", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": []}
+
+    used_memory = False
+    mem_ids = [int(i) for i in (context_product_ids or [])]
 
     if override_product_id is not None:
         target = [p for p in products if int(p["id"]) == int(override_product_id)]
         alternatives = []
         confidence = 100
+    elif parsed.get("uses_context") and mem_ids:
+        used_memory = True
+        mem_set = set(mem_ids)
+        target = [p for p in products if int(p["id"]) in mem_set]
+        uf = parsed.get("unit_filter")
+        if uf:
+            narrowed = [p for p in target if _unit_matches_product(uf, p)]
+            if narrowed:
+                target = narrowed
+        ex_m = re.search(r"\bexcept\s+(\d+(?:\.\d+)?\s*(?:kg|g|gm|ml|l|pc))", command_text, re.IGNORECASE)
+        if ex_m:
+            ex_unit, _ = _extract_unit(ex_m.group(1))
+            if ex_unit:
+                target = [p for p in target if not _unit_matches_product(ex_unit, p)]
+        alternatives = []
+        confidence = 100
+    elif parsed.get("uses_context") and not mem_ids:
+        msg = (
+            "Abhi memory me koi products nahi hain. Pehle boliye: 'List all Amul butter', phir boliye 'un sab ka price 10 badha do'!"
+            if hi else
+            "I don't have any products in memory yet. First say something like 'List all Amul butter', then say 'increase those by 10'!"
+        )
+        return {"status": "not_found", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": [], "confidence": 0}
     else:
+        effective_scope_all = bool(parsed.get("scope_all")) or intent == "lookup"
         target, alternatives, confidence = _find_matching_products(
             products,
             parsed.get("target_query") or "",
             parsed.get("unit_filter"),
             parsed.get("category_filter"),
-            bool(parsed.get("scope_all")),
+            effective_scope_all,
         )
 
     if not target:
@@ -1190,22 +1291,37 @@ def _plan_single_command(
         return {"status": "not_found", "parsed": parsed, "language": lang, "reply": msg, "changes": [], "alternatives": [], "confidence": 0}
 
     if intent == "lookup":
-        items = [_slim_product(p) for p in target] + alternatives[:7]
-        first = items[0]
-        reply = (
-            f"{first['name']} ({first['unit']}) ka price {_fmt_rs(first['price'])} hai (MRP {_fmt_rs(first['mrp'])})."
-            if hi else
-            f"{first['name']} ({first['unit']}) is {_fmt_rs(first['price'])} (MRP {_fmt_rs(first['mrp'])})."
+        items = [_slim_product(p) for p in target[:100]]
+        label = (
+            context_label if used_memory and context_label
+            else (parsed.get("target_query") or parsed.get("category_filter") or "results")
         )
+        count = len(target)
+        if count == 1:
+            first = items[0]
+            reply = (
+                f"{first['name']} ({first['unit']}) ka price {_fmt_rs(first['price'])} hai (MRP {_fmt_rs(first['mrp'])}). Remembered! Agla command boliye."
+                if hi else
+                f"{first['name']} ({first['unit']}) is {_fmt_rs(first['price'])} (MRP {_fmt_rs(first['mrp'])}). Remembered — say 'increase it by 5' anytime!"
+            )
+        else:
+            reply = (
+                f"'{label}' ke {count} products mile (memory me save!). Ab boliye: 'in sab ka price 10 badha do' ya 'out of stock karo'."
+                if hi else
+                f"Found {count} products matching '{label}' (remembered!). Now say 'increase those by 10' or 'mark them out of stock'."
+            )
         return {
             "status": "lookup",
             "parsed": parsed,
             "language": lang,
             "confidence": confidence,
             "reply": reply,
-            "matches": items[:8],
+            "matches": items,
             "changes": [],
             "alternatives": [],
+            "used_memory": used_memory,
+            "context_product_ids": [int(p["id"]) for p in target[:100]],
+            "context_label": label,
         }
 
     changes, warnings = compute_changes(parsed, target)
@@ -1222,10 +1338,15 @@ def _plan_single_command(
             "warnings": warnings,
             "changes": [],
             "alternatives": alternatives,
+            "used_memory": used_memory,
+            "context_product_ids": [int(p["id"]) for p in target[:100]],
+            "context_label": context_label if used_memory else (parsed.get("target_query") or parsed.get("category_filter") or ""),
         }
 
     safety_msg = _needs_safety_confirm(parsed, changes)
     summary, speech = _build_summary_and_speech(parsed, changes, applied=not bool(safety_msg))
+    if used_memory and context_label:
+        speech = f"[Memory: {context_label}] {speech}"
 
     return {
         "status": "needs_confirm" if safety_msg else "ready_to_apply",
@@ -1237,6 +1358,9 @@ def _plan_single_command(
         "changes": changes,
         "warnings": warnings,
         "alternatives": alternatives,
+        "used_memory": used_memory,
+        "context_product_ids": [int(p["id"]) for p in target[:100]],
+        "context_label": context_label if used_memory else (parsed.get("target_query") or parsed.get("category_filter") or changes[0]["product_name"]),
     }
 
 
@@ -1246,24 +1370,36 @@ def plan_jarvis_action(
     official_categories: Optional[List[str]] = None,
     override_product_id: Optional[int] = None,
     orders: Optional[List[dict]] = None,
+    context_product_ids: Optional[List[int]] = None,
+    context_label: Optional[str] = None,
 ) -> dict:
-    """Parse single or chained bilingual commands and return a unified execution plan."""
+    """Parse single or chained bilingual commands with multi-turn context memory."""
     if override_product_id is not None:
-        return _plan_single_command(command_text, products, official_categories, override_product_id, orders)
+        return _plan_single_command(
+            command_text, products, official_categories, override_product_id, orders,
+            context_product_ids=context_product_ids, context_label=context_label,
+        )
 
     parts = _split_chained_commands(command_text)
     if len(parts) == 1:
-        return _plan_single_command(command_text, products, official_categories, None, orders)
+        return _plan_single_command(
+            command_text, products, official_categories, None, orders,
+            context_product_ids=context_product_ids, context_label=context_label,
+        )
 
-    # Multi-command chain!
     sub_plans = [
-        _plan_single_command(p, products, official_categories, None, orders)
+        _plan_single_command(
+            p, products, official_categories, None, orders,
+            context_product_ids=context_product_ids, context_label=context_label,
+        )
         for p in parts
     ]
     actionable = [sp for sp in sub_plans if sp.get("status") in ("ready_to_apply", "needs_confirm") and sp.get("changes")]
     if len(actionable) <= 1:
-        # Fall back to single plan if chaining didn't yield 2+ valid actions
-        return _plan_single_command(command_text, products, official_categories, None, orders)
+        return _plan_single_command(
+            command_text, products, official_categories, None, orders,
+            context_product_ids=context_product_ids, context_label=context_label,
+        )
 
     combined_by_id: Dict[int, dict] = {}
     warnings: List[str] = []
