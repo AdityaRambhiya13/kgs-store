@@ -117,7 +117,7 @@ export default function AnalyticsTab({ adminToken }) {
             <KpiCard icon="📅" label="Today (IST)" value={`₹${data.today_revenue.toFixed(0)}`} sub={`${data.today_orders} orders today`} color="#2563eb" />
             <KpiCard icon="🧾" label="Avg Order Value" value={`₹${data.aov.toFixed(0)}`} sub={`${data.customers?.repeat || 0} repeat / ${data.customers?.unique || 0} unique`} color="#8b5cf6" />
             <KpiCard icon="⚠️" label="Excluded Orders" value={`${data.cancelled_orders + data.rejected_upi_orders + data.pending_upi_orders}`} sub={`${data.cancelled_orders} cancel · ${data.pending_upi_orders} pend UPI · ${data.rejected_upi_orders} rej`} color="#f59e0b" />
-            <KpiCard icon="📦" label="Catalog Health" value={`${data.catalog?.total_products || 0} SKUs`} sub={`${data.catalog?.out_of_stock || 0} out of stock · ${data.catalog?.hidden || 0} hidden`} color="#0ea5e9" />
+            <KpiCard icon="📦" label="Catalog Health" value={`${data.catalog?.total_products || 0} SKUs`} sub={`${data.catalog?.out_of_stock || 0} out · ${data.catalog?.low_stock || 0} low · ${data.catalog?.hidden || 0} hidden`} color="#0ea5e9" />
           </div>
 
           {/* Payment Split + Daily Trend */}

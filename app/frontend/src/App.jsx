@@ -25,6 +25,7 @@ const PrintBillPage = lazy(() => import('./pages/PrintBillPage'))
 const UPIPaymentPage = lazy(() => import('./pages/UPIPaymentPage'))
 const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'))
 const LegalPage = lazy(() => import('./pages/LegalPage'))
+const ListsPage = lazy(() => import('./pages/ListsPage'))
 
 import CartPanel from './components/CartPanel'
 import MobileCartBar from './components/MobileCartBar'
@@ -374,6 +375,7 @@ export default function App() {
               <Route path="/orders/:token/bill" element={<ProtectedRoute><PrintBillPage /></ProtectedRoute>} />
               <Route path="/profile"   element={<ProtectedRoute><PageTransition><ProfilePage /></PageTransition></ProtectedRoute>} />
               <Route path="/favorites" element={<ProtectedRoute><PageTransition><FavoritesPage /></PageTransition></ProtectedRoute>} />
+              <Route path="/lists"     element={<ProtectedRoute><PageTransition><ListsPage /></PageTransition></ProtectedRoute>} />
 
               {/* Admin Routes */}
               <Route path="/manage-store-99"       element={<AdminRoute><AdminPage /></AdminRoute>} />

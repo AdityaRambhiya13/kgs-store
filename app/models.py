@@ -100,6 +100,8 @@ class ProductOut(BaseModel):
     in_stock: bool = True
     is_newly_launched: bool = False
     display_order: int = 0
+    stock_qty: Optional[int] = None
+    low_stock_threshold: int = 5
 
 class ProductCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
@@ -115,6 +117,8 @@ class ProductCreate(BaseModel):
     in_stock: bool = True
     is_newly_launched: bool = False
     display_order: int = 0
+    stock_qty: Optional[int] = None
+    low_stock_threshold: int = 5
 
     @field_validator("name", "description", "category", "sub_category", "base_name", "unit")
     @classmethod
@@ -135,10 +139,35 @@ class ProductUpdate(BaseModel):
     in_stock: Optional[bool] = None
     is_newly_launched: Optional[bool] = None
     display_order: Optional[int] = None
+    stock_qty: Optional[int] = Field(None, ge=0)
+    low_stock_threshold: Optional[int] = Field(None, ge=0)
+    cost_price: Optional[float] = Field(None, ge=0)
 
     @field_validator("name", "description", "category", "sub_category", "base_name", "unit")
     @classmethod
     def sanitize_inputs(cls, v):
+        return sanitize_text(v) if v else v
+
+class ShoppingListItemIn(BaseModel):
+    product_id: int = Field(..., gt=0)
+    quantity: int = Field(1, ge=1, le=100)
+
+class ShoppingListCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    items: List[ShoppingListItemIn] = Field(default_factory=list, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def sanitize_list_name(cls, v):
+        return sanitize_text(v)
+
+class ShoppingListUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=60)
+    items: Optional[List[ShoppingListItemIn]] = Field(None, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def sanitize_list_name(cls, v):
         return sanitize_text(v) if v else v
 
 class OTPRequest(BaseModel):

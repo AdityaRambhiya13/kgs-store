@@ -330,9 +330,26 @@ def init_db():
                 created_at TEXT NOT NULL
             );
 
-            -- Performance indexes (Wave 4)
+            -- Saved Monthly Grocery Baskets / Shopping Lists (P1)
+            CREATE TABLE IF NOT EXISTS shopping_lists (
+                id SERIAL PRIMARY KEY,
+                phone TEXT NOT NULL REFERENCES customers(phone) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS shopping_list_items (
+                list_id INTEGER NOT NULL REFERENCES shopping_lists(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (list_id, product_id)
+            );
+
+            -- Performance indexes (Wave 4 / P1)
             CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders (phone);
             CREATE INDEX IF NOT EXISTS idx_orders_status_payment ON orders (status, payment_status);
+            CREATE INDEX IF NOT EXISTS idx_shopping_lists_phone ON shopping_lists (phone);
             CREATE INDEX IF NOT EXISTS idx_orders_timestamp ON orders (timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_customers_email ON customers (email);
             CREATE INDEX IF NOT EXISTS idx_jarvis_logs_status ON jarvis_action_logs (status, id DESC);
@@ -925,6 +942,7 @@ _ALLOWED_PRODUCT_FIELDS = {
     "name", "price", "mrp", "description", "image_url", "category",
     "sub_category", "base_name", "unit", "is_visible", "in_stock",
     "is_newly_launched", "display_order",
+    "stock_qty", "low_stock_threshold", "cost_price",
 }
 
 def update_product(product_id: int, updates: dict) -> bool:
@@ -1874,6 +1892,11 @@ def compute_analytics_summary(orders: list, products: list, days: int = 30) -> d
     aov = round(total_revenue / valid_orders, 2) if valid_orders > 0 else 0.0
     out_of_stock_count = sum(1 for p in products if p.get("in_stock") is False)
     hidden_count = sum(1 for p in products if p.get("is_visible") is False)
+    low_stock_count = sum(
+        1 for p in products
+        if p.get("stock_qty") is not None
+        and int(p.get("stock_qty") or 0) <= int(p.get("low_stock_threshold") if p.get("low_stock_threshold") is not None else 5)
+    )
 
     top_skus = sorted(sku_map.values(), key=lambda x: x["revenue"], reverse=True)[:10]
     daily_trend = sorted(daily_map.values(), key=lambda x: x["date"])
@@ -1900,6 +1923,7 @@ def compute_analytics_summary(orders: list, products: list, days: int = 30) -> d
         "catalog": {
             "total_products": len(products),
             "out_of_stock": out_of_stock_count,
+            "low_stock": low_stock_count,
             "hidden": hidden_count,
         },
         "daily_trend": daily_trend,
@@ -1912,3 +1936,128 @@ def get_analytics_summary(days: int = 30) -> dict:
     orders = get_all_orders()
     products = get_all_products()
     return compute_analytics_summary(orders, products, days=days)
+
+
+# ── Saved Monthly Grocery Baskets / Shopping Lists (P1) ──────
+
+def get_shopping_lists(phone: str) -> list:
+    """Return all saved shopping lists for a customer with hydrated live product info."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, name, created_at, updated_at FROM shopping_lists WHERE phone = %s ORDER BY id DESC",
+            (phone,),
+        )
+        lists = [dict(r) for r in cursor.fetchall()]
+        if not lists:
+            return []
+        list_ids = [l["id"] for l in lists]
+        cursor.execute(
+            """
+            SELECT sli.list_id, sli.product_id, sli.quantity,
+                   p.name, p.base_name, p.unit, p.price, p.mrp, p.image_url, p.in_stock, p.is_visible, p.category
+            FROM shopping_list_items sli
+            JOIN products p ON p.id = sli.product_id
+            WHERE sli.list_id = ANY(%s)
+            ORDER BY p.name ASC
+            """,
+            (list_ids,),
+        )
+        items_by_list = {}
+        for row in cursor.fetchall():
+            d = dict(row)
+            lid = d.pop("list_id")
+            items_by_list.setdefault(lid, []).append(d)
+        for l in lists:
+            l["items"] = items_by_list.get(l["id"], [])
+        return lists
+    finally:
+        release_connection(conn)
+
+
+def create_shopping_list(phone: str, name: str, items: list) -> dict:
+    """Create a saved shopping list and attach validated items."""
+    conn = get_connection()
+    now_iso = datetime.now().isoformat()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO shopping_lists (phone, name, created_at, updated_at) VALUES (%s, %s, %s, %s) RETURNING id",
+            (phone, name.strip(), now_iso, now_iso),
+        )
+        list_id = cursor.fetchone()["id"]
+        if items:
+            merged = {}
+            for it in items:
+                pid = int(it["product_id"])
+                merged[pid] = min(100, max(1, merged.get(pid, 0) + int(it.get("quantity", 1))))
+            cursor.executemany(
+                """
+                INSERT INTO shopping_list_items (list_id, product_id, quantity)
+                SELECT %s, id, %s FROM products WHERE id = %s
+                ON CONFLICT (list_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity
+                """,
+                [(list_id, qty, pid) for pid, qty in merged.items()],
+            )
+        conn.commit()
+        return {"id": list_id, "name": name.strip(), "created_at": now_iso, "updated_at": now_iso}
+    except Exception:
+        if conn:
+            conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def update_shopping_list(phone: str, list_id: int, name: "Optional[str]" = None, items: "Optional[list]" = None) -> bool:
+    """Rename and/or replace items in a customer's shopping list."""
+    conn = get_connection()
+    now_iso = datetime.now().isoformat()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM shopping_lists WHERE id = %s AND phone = %s", (list_id, phone))
+        if not cursor.fetchone():
+            return False
+        if name is not None:
+            cursor.execute(
+                "UPDATE shopping_lists SET name = %s, updated_at = %s WHERE id = %s AND phone = %s",
+                (name.strip(), now_iso, list_id, phone),
+            )
+        else:
+            cursor.execute("UPDATE shopping_lists SET updated_at = %s WHERE id = %s", (now_iso, list_id))
+        if items is not None:
+            cursor.execute("DELETE FROM shopping_list_items WHERE list_id = %s", (list_id,))
+            if items:
+                merged = {}
+                for it in items:
+                    pid = int(it["product_id"])
+                    merged[pid] = min(100, max(1, merged.get(pid, 0) + int(it.get("quantity", 1))))
+                cursor.executemany(
+                    """
+                    INSERT INTO shopping_list_items (list_id, product_id, quantity)
+                    SELECT %s, id, %s FROM products WHERE id = %s
+                    ON CONFLICT (list_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity
+                    """,
+                    [(list_id, qty, pid) for pid, qty in merged.items()],
+                )
+        conn.commit()
+        return True
+    except Exception:
+        if conn:
+            conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def delete_shopping_list(phone: str, list_id: int) -> bool:
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM shopping_lists WHERE id = %s AND phone = %s", (list_id, phone))
+        deleted = cursor.rowcount > 0
+        conn.commit()
+        return deleted
+    finally:
+        release_connection(conn)

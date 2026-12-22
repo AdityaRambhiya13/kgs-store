@@ -6,7 +6,7 @@ import HeroBanner from '../components/HeroBanner'
 import RecommendationsSection from '../components/RecommendationsSection'
 import { useCart } from '../CartContext'
 import { useAuth } from '../AuthContext'
-import { getProducts, getReorderReminders, getCategories } from '../api'
+import { getProducts, getReorderReminders, getCategories, getBuyAgain } from '../api'
 import ProductDetailsModal from '../components/ProductDetailsModal'
 import { getMRP } from '../utils/pricing'
 
@@ -200,23 +200,23 @@ const SYNONYMS = {
 }
 
 // ── Relevance Scoring Search Engine ─────────────────────────────
-const scoreSearch = (query, product) => {
+const scoreSearch = (query, product, pre = null) => {
   if (!query) return { match: true, score: 0 }
   
   const q = String(query).toLowerCase().trim()
-  const name = String(product.name || '').toLowerCase().trim()
-  const baseName = String(product.base_name || '').toLowerCase().trim()
-  const category = String(product.category || '').toLowerCase().trim()
-  const subCategory = String(product.sub_category || '').toLowerCase().trim()
+  const name = pre ? pre.name : String(product.name || '').toLowerCase().trim()
+  const baseName = pre ? pre.baseName : String(product.base_name || '').toLowerCase().trim()
+  const category = pre ? pre.category : String(product.category || '').toLowerCase().trim()
+  const subCategory = pre ? pre.subCategory : String(product.sub_category || '').toLowerCase().trim()
 
   // 1. Exact string matches (Highest priority)
   if (name === q) return { match: true, score: 2000 }
   if (baseName === q) return { match: true, score: 1800 }
 
   const queryWords = q.split(/\s+/).filter(Boolean)
-  const nameWords = name.split(/\s+/).filter(Boolean)
-  const baseWords = baseName.split(/\s+/).filter(Boolean)
-  const targetWords = [...new Set([...nameWords, ...baseWords])]
+  const targetWords = pre
+    ? pre.targetWords
+    : [...new Set([...name.split(/\s+/).filter(Boolean), ...baseName.split(/\s+/).filter(Boolean)])]
 
   if (queryWords.length === 0) return { match: false, score: 0 }
 
@@ -491,11 +491,13 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
   }, [])
 
   const [reorderItems, setReorderItems] = useState([])
+  const [buyAgainItems, setBuyAgainItems] = useState([])
   const [reorderLoading, setReorderLoading] = useState(false)
 
   useEffect(() => {
     if (!user) {
       setReorderItems([])
+      setBuyAgainItems([])
       return
     }
     setReorderLoading(true)
@@ -508,6 +510,11 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
         console.error('Failed to load reorder essentials:', err)
         setReorderLoading(false)
       })
+    getBuyAgain(12)
+      .then(data => {
+        setBuyAgainItems(Array.isArray(data?.items) ? data.items : [])
+      })
+      .catch(() => setBuyAgainItems([]))
   }, [user])
 
   useEffect(() => {
@@ -740,11 +747,28 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
   }, [products])
 
 
+  // Pre-normalized search index built ONCE per catalog load (fast on low-end Android)
+  const searchIndex = useMemo(() => {
+    if (!products || !Array.isArray(products)) return []
+    const idx = []
+    for (let i = 0; i < products.length; i++) {
+      const std = standardizeProduct(products[i])
+      if (!std || BLOCKED_CATEGORIES.has(std.category)) continue
+      const name = String(std.name || '').toLowerCase().trim()
+      const baseName = String(std.base_name || '').toLowerCase().trim()
+      const category = String(std.category || '').toLowerCase().trim()
+      const subCategory = String(std.sub_category || '').toLowerCase().trim()
+      const targetWords = [...new Set([...name.split(/\s+/).filter(Boolean), ...baseName.split(/\s+/).filter(Boolean)])]
+      idx.push({ std, name, baseName, category, subCategory, targetWords })
+    }
+    return idx
+  }, [products])
+
   // Filtered products by search / category / sub-category
   const filtered = useMemo(() => {
     if (!products || !Array.isArray(products)) return []
 
-    // Search mode: show all individual matching products but keep variant groups for modal
+    // Search mode: use pre-normalized index (no per-keystroke DOM unescaping/tokenizing)
     if (debouncedSearch && typeof debouncedSearch === 'string' && debouncedSearch.trim()) {
       const lq = debouncedSearch.toLowerCase().trim()
       
@@ -758,17 +782,13 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
         })
       }
 
-      return products
-        .map(p => {
-          const std = standardizeProduct(p)
-          if (!std) return null
-          const unescapedCat = std.category
-          if (BLOCKED_CATEGORIES.has(unescapedCat)) return null
-          
-          const { match, score } = scoreSearch(lq, std)
+      return searchIndex
+        .map(entry => {
+          const std = entry.std
+          const { match, score } = scoreSearch(lq, std, entry)
           if (!match) return null
 
-          let cat = unescapedCat
+          let cat = std.category
           const key = (std.base_name || std.name || 'unknown') + '|' + cat
           const group = groupMap[key]
           // Title Standardization with cleaning
@@ -831,7 +851,7 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
     }
 
     return result
-  }, [grouped, products, activeCategory, activeSubCategory, debouncedSearch])
+  }, [grouped, products, searchIndex, activeCategory, activeSubCategory, debouncedSearch])
 
   // When "All" selected, group for section display
   const sectionedData = useMemo(() => {
@@ -941,7 +961,50 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
             <span>· COD &amp; UPI</span>
             <a href="https://wa.me/919987502271?text=Hi%20KGS%2C%20I%20want%20to%20order%20groceries." target="_blank" rel="noopener noreferrer" style={{ color: '#15803d', fontWeight: 700, textDecoration: 'none' }}>💬 WhatsApp List</a>
           </div>
+          {/* Quick Shop Shortcuts */}
+          <div style={{ display: 'flex', gap: 8, overflowX: 'auto', padding: '10px 2px 2px', WebkitOverflowScrolling: 'touch' }}>
+            <button type="button" onClick={() => navigate('/lists')} style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 999, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>
+              📋 Monthly Basket
+            </button>
+            <a href="https://wa.me/919987502271?text=Hi%20KGS%2C%20here%20is%20my%20grocery%20list%3A%20" target="_blank" rel="noopener noreferrer" style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 999, border: '1px solid #bbf7d0', background: '#dcfce7', color: '#15803d', fontSize: 12.5, fontWeight: 700, textDecoration: 'none' }}>
+              💬 Send List on WA
+            </a>
+            <button type="button" onClick={() => handleCategorySelect('Newly Launched')} style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 999, border: '1px solid #fde68a', background: '#fefce8', color: '#a16207', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>
+              ⭐ Newly Launched
+            </button>
+            <button type="button" onClick={() => handleCategorySelect('Oil & Ghee')} style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 999, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>
+              🫙 Oil &amp; Ghee
+            </button>
+          </div>
         </div>
+      )}
+
+      {/* ── Buy Again Rail (returning logged-in customers) ── */}
+      {!isSearchMode && activeCategory === 'All' && user && buyAgainItems.length > 0 && (
+        <section className="reorder-section">
+          <div className="reorder-header">
+            <div className="reorder-title-group">
+              <h2 className="reorder-title">🔁 Buy Again</h2>
+              <p className="reorder-subtitle">Your frequently ordered in-stock staples</p>
+            </div>
+            <button type="button" onClick={() => navigate('/lists')} style={{ border: 'none', background: 'none', color: '#2563eb', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>
+              My Baskets →
+            </button>
+          </div>
+          <div className="reorder-scroll-outer">
+            <div className="reorder-scroll-track">
+              {buyAgainItems.map(item => (
+                <div key={`ba-${item.id}`} className="smart-card-wrap">
+                  <ProductCard
+                    product={{ ...item, variants: [item] }}
+                    onDetailClick={(prod, mrpVal) => setSelectedProductDetails({ product: prod, mrp: mrpVal })}
+                    onVariantClick={(prod, mrpVal) => setSelectedProductDetails({ product: prod, mrp: mrpVal })}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
       )}
 
       {/* ── Reorder Essentials Section ── */}

@@ -48,8 +48,11 @@ body {
   --primary:        #2563EB;   /* Royal Blue */
   --primary-light:  #3B82F6;   /* Sky Blue */
   --primary-glow:   rgba(37, 99, 235, 0.15);
-  --secondary:      #2563EB;
-  --secondary-glow: rgba(37, 99, 235, 0.2);
+  --secondary:      #10B981;   /* Fresh Trust Green */
+  --secondary-glow: rgba(16, 185, 129, 0.2);
+  /* Spacing scale (4px grid) */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
   --accent:         #FF6B35;
   --accent-glow:    rgba(255, 107, 53, 0.18);
   --danger:         #EF4444;

@@ -85,7 +85,8 @@ from database import (
     rename_category, get_store_status, update_store_status,
     apply_jarvis_batch, undo_jarvis_log, get_jarvis_logs,
     log_admin_audit, get_admin_audit_logs, get_analytics_summary,
-    update_order_payment_ref
+    update_order_payment_ref,
+    get_shopping_lists, create_shopping_list, update_shopping_list, delete_shopping_list
 )
 from jarvis import plan_jarvis_action, detect_language
 
@@ -95,7 +96,8 @@ from models import (
 
     OTPRequest, OTPVerifyRequest, CustomerOut, SignupRequest, LoginRequest, ForgotPinQuestionRequest, ForgotPinVerifyRequest, ResetPinRequest,
     CategoryMakeOfficial, CategoryRename, ChangePinRequest, ProfileUpdateRequest, AdminResetPinRequest, StoreStatusOut, StoreStatusUpdate,
-    JarvisCommandRequest, JarvisApplyRequest, JarvisUndoRequest, PaymentRefUpdate
+    JarvisCommandRequest, JarvisApplyRequest, JarvisUndoRequest, PaymentRefUpdate,
+    ShoppingListCreate, ShoppingListUpdate
 
 )
 
@@ -1785,6 +1787,97 @@ async def api_admin_set_store_status(body: StoreStatusUpdate, admin: dict = Depe
         "message": updated["message"]
     })
     return updated
+
+
+# ── Saved Monthly Grocery Baskets / Shopping Lists (P1) ──────
+
+@app.get("/api/lists")
+def api_get_shopping_lists(customer_token: dict = Depends(get_current_customer)):
+    phone = customer_token.get("phone")
+    return {"lists": get_shopping_lists(phone)}
+
+
+@app.post("/api/lists", status_code=201)
+def api_create_shopping_list(body: ShoppingListCreate, request: Request, customer_token: dict = Depends(get_current_customer)):
+    check_rate_limit(request, limit=20, window=60, scope="shopping-lists")
+    phone = customer_token.get("phone")
+    items = [it.model_dump() for it in body.items]
+    created = create_shopping_list(phone, body.name, items)
+    return created
+
+
+@app.patch("/api/lists/{list_id}")
+def api_update_shopping_list(list_id: int, body: ShoppingListUpdate, customer_token: dict = Depends(get_current_customer)):
+    phone = customer_token.get("phone")
+    items = [it.model_dump() for it in body.items] if body.items is not None else None
+    ok = update_shopping_list(phone, list_id, name=body.name, items=items)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Shopping list not found")
+    return {"message": "List updated"}
+
+
+@app.delete("/api/lists/{list_id}")
+def api_delete_shopping_list(list_id: int, customer_token: dict = Depends(get_current_customer)):
+    phone = customer_token.get("phone")
+    if not delete_shopping_list(phone, list_id):
+        raise HTTPException(status_code=404, detail="Shopping list not found")
+    return {"message": "List deleted"}
+
+
+@app.post("/api/lists/from-order/{order_token}", status_code=201)
+def api_create_list_from_order(order_token: str, customer_token: dict = Depends(get_current_customer)):
+    phone = customer_token.get("phone")
+    order = get_order_by_token(order_token)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.get("phone") != phone:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    try:
+        raw_items = json.loads(order.get("items_json") or "[]")
+    except Exception:
+        raw_items = []
+    parsed = [
+        {"product_id": int(it.get("product_id") or it.get("id")), "quantity": max(1, min(100, int(it.get("quantity") or 1)))}
+        for it in raw_items
+        if it.get("product_id") or it.get("id")
+    ]
+    if not parsed:
+        raise HTTPException(status_code=400, detail="Order has no items to save")
+    list_name = f"Order #{order_token} Basket"
+    return create_shopping_list(phone, list_name, parsed)
+
+
+@app.get("/api/orders/buy-again")
+def api_get_buy_again(limit: int = 12, customer_token: dict = Depends(get_current_customer)):
+    """Return customer's most frequently ordered live in-stock SKUs for 1-tap Buy Again."""
+    phone = customer_token.get("phone")
+    orders = get_orders_by_phone(phone)
+    freq = {}
+    for o in orders[:30]:
+        if o.get("status") == "Cancelled":
+            continue
+        try:
+            items = json.loads(o.get("items_json") or "[]")
+        except Exception:
+            items = []
+        for it in items:
+            pid = it.get("product_id") or it.get("id")
+            if pid:
+                freq[int(pid)] = freq.get(int(pid), 0) + max(1, int(it.get("quantity") or 1))
+    if not freq:
+        return {"items": []}
+    live_map = {p["id"]: p for p in get_cached_products()}
+    ranked = sorted(freq.items(), key=lambda kv: kv[1], reverse=True)
+    result = []
+    for pid, count in ranked:
+        prod = live_map.get(pid)
+        if prod and prod.get("is_visible", True) is not False and prod.get("in_stock", True) is not False:
+            item = dict(prod)
+            item["times_ordered"] = count
+            result.append(item)
+        if len(result) >= max(1, min(int(limit or 12), 24)):
+            break
+    return {"items": result}
 
 
 # ── Admin Analytics & Audit Log Endpoints (Wave 4) ───────────

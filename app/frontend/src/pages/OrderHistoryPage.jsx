@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getOrderHistory, cancelOrder, getProducts } from '../api'
+import { getOrderHistory, cancelOrder, getProducts, createListFromOrder } from '../api'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useCart } from '../CartContext'
 import { useAuth } from '../AuthContext'
@@ -57,6 +57,20 @@ export default function OrderHistoryPage() {
 
     const { addToCart } = useCart()
     const [reorderLoading, setReorderLoading] = useState(null)
+    const [savingListToken, setSavingListToken] = useState(null)
+    const handleSaveAsList = async (e, orderToken) => {
+        e.stopPropagation()
+        setSavingListToken(orderToken)
+        setCancelMsg('')
+        try {
+            await createListFromOrder(orderToken)
+            navigate('/lists')
+        } catch (err) {
+            setCancelMsg(err?.message || 'Could not save order as a list.')
+        } finally {
+            setSavingListToken(null)
+        }
+    }
     const handleReorder = async (e, order) => {
         e.stopPropagation()
         setCancelMsg('')
@@ -211,6 +225,14 @@ export default function OrderHistoryPage() {
                                                 )}
                                                 {order.status === 'Delivered' && (
                                                     <div style={{ marginTop: 12, display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                                                        <button
+                                                            className="btn btn-ghost"
+                                                            style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #cbd5e1' }}
+                                                            disabled={savingListToken === order.token}
+                                                            onClick={(e) => handleSaveAsList(e, order.token)}
+                                                        >
+                                                            {savingListToken === order.token ? 'Saving...' : '📋 Save as List'}
+                                                        </button>
                                                         <button
                                                             className="btn btn-ghost"
                                                             style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #cbd5e1' }}

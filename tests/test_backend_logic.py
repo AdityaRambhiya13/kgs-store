@@ -47,6 +47,18 @@ def test_pincode_serviceability_and_payment_ref_model():
     assert oc.delivery_slot == "17:30-21:00"
 
 
+def test_shopping_list_models_and_public_product_hides_cost_price():
+    from models import ShoppingListCreate, ShoppingListItemIn, ProductOut
+
+    sl = ShoppingListCreate(
+        name="Monthly Ration",
+        items=[ShoppingListItemIn(product_id=10, quantity=2)],
+    )
+    assert sl.name == "Monthly Ration"
+    assert sl.items[0].quantity == 2
+    assert "cost_price" not in ProductOut.model_fields
+
+
 def test_analytics_excludes_cancelled_and_unverified_upi():
     ist = timezone(timedelta(hours=5, minutes=30))
     today = datetime.now(ist).strftime("%Y-%m-%d 10:00:00")

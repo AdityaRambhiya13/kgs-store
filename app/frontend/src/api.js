@@ -251,3 +251,22 @@ export const getStoreConfig = (signal) =>
 
 export const submitOrderPaymentRef = (orderToken, paymentRef) =>
     request('PATCH', `/api/orders/${encodeURIComponent(orderToken)}/payment-ref`, { payment_ref: paymentRef })
+
+// ── Saved Monthly Baskets / Shopping Lists & Buy Again (P1) ────
+export const getBuyAgain = (limit = 12) =>
+    request('GET', `/api/orders/buy-again?limit=${limit}&t=${Date.now()}`)
+
+export const getShoppingLists = () =>
+    request('GET', `/api/lists?t=${Date.now()}`)
+
+export const createShoppingList = (name, items = []) =>
+    request('POST', '/api/lists', { name, items })
+
+export const updateShoppingList = (listId, data) =>
+    request('PATCH', `/api/lists/${listId}`, data)
+
+export const deleteShoppingList = (listId) =>
+    request('DELETE', `/api/lists/${listId}`)
+
+export const createListFromOrder = (orderToken) =>
+    request('POST', `/api/lists/from-order/${encodeURIComponent(orderToken)}`)

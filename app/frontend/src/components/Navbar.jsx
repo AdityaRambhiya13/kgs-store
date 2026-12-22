@@ -45,7 +45,30 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
   const [locationName, setLocationName] = useState(() => localStorage.getItem('kgs_area_label') || 'Dombivli (W)')
   const [locationOpen, setLocationOpen] = useState(false)
   const [searchFocused, setSearchFocused] = useState(false)
+  const [voiceListening, setVoiceListening] = useState(false)
   const searchWrapRef = useRef(null)
+  const speechSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition)
+
+  const handleVoiceSearch = () => {
+    if (!speechSupported || voiceListening) return
+    try {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition
+      const rec = new SR()
+      rec.lang = 'en-IN'
+      rec.interimResults = false
+      rec.maxAlternatives = 1
+      setVoiceListening(true)
+      rec.onresult = (evt) => {
+        const spoken = evt.results?.[0]?.[0]?.transcript || ''
+        if (spoken && onSearchChange) onSearchChange(spoken.trim())
+      }
+      rec.onerror = () => setVoiceListening(false)
+      rec.onend = () => setVoiceListening(false)
+      rec.start()
+    } catch {
+      setVoiceListening(false)
+    }
+  }
 
   const AREA_PRESETS = [
     { label: 'Dombivli (W) · 421202', pin: '421202' },
@@ -237,12 +260,28 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
               <input
                 type="text"
                 className="nav-search-input"
-                placeholder="Search groceries…"
+                placeholder="Search atta, kanda, milk, ghee…"
                 value={searchQuery || ''}
                 onChange={e => onSearchChange(e.target.value)}
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => setTimeout(() => setSearchFocused(false), 150)}
               />
+              {speechSupported && !searchQuery && (
+                <button
+                  type="button"
+                  onClick={handleVoiceSearch}
+                  aria-label="Voice search"
+                  title="Search by voice (English / Hindi / Marathi)"
+                  style={{
+                    border: 'none', background: voiceListening ? '#fee2e2' : 'transparent',
+                    color: voiceListening ? '#dc2626' : '#475569', cursor: 'pointer',
+                    padding: '6px 8px', borderRadius: 999, fontSize: 16, minWidth: 36, minHeight: 36,
+                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  }}
+                >
+                  {voiceListening ? '🔴' : '🎤'}
+                </button>
+              )}
               {searchQuery && (
                 <button className="nav-search-clear" onClick={() => { onSearchChange(''); setSearchFocused(true) }}>✕</button>
               )}
