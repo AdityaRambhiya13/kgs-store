@@ -59,6 +59,30 @@ def test_shopping_list_models_and_public_product_hides_cost_price():
     assert "cost_price" not in ProductOut.model_fields
 
 
+def test_order_gstin_and_delivery_note_validation():
+    import pytest
+    from models import OrderCreate, CartItem, MatchListRequest
+
+    oc = OrderCreate(
+        items=[CartItem(product_id=1, name="Atta", price=100, quantity=1)],
+        total=100,
+        delivery_note="Leave at security gate",
+        customer_gstin="27aaapf9753f2zp",
+    )
+    assert oc.customer_gstin == "27AAAPF9753F2ZP"
+    assert oc.delivery_note == "Leave at security gate"
+
+    with pytest.raises(Exception):
+        OrderCreate(
+            items=[CartItem(product_id=1, name="Atta", price=100, quantity=1)],
+            total=100,
+            customer_gstin="BAD-GSTIN",
+        )
+
+    req = MatchListRequest(text="2 amul butter 100g")
+    assert req.text == "2 amul butter 100g"
+
+
 def test_analytics_excludes_cancelled_and_unverified_upi():
     ist = timezone(timedelta(hours=5, minutes=30))
     today = datetime.now(ist).strftime("%Y-%m-%d 10:00:00")

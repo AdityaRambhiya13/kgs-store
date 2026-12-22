@@ -975,6 +975,9 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
             <button type="button" onClick={() => handleCategorySelect('Oil & Ghee')} style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 999, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>
               🫙 Oil &amp; Ghee
             </button>
+            <a href="https://wa.me/919987502271?text=Hi%20KGS%2C%20I%20would%20like%20a%20quote%20for%20a%20bulk%20%2F%20office%20order." target="_blank" rel="noopener noreferrer" style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 999, border: '1px solid #e9d5ff', background: '#faf5ff', color: '#6b21a8', fontSize: 12.5, fontWeight: 700, textDecoration: 'none' }}>
+              🏢 Bulk / Office
+            </a>
           </div>
         </div>
       )}

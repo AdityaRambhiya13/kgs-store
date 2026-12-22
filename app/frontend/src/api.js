@@ -270,3 +270,7 @@ export const deleteShoppingList = (listId) =>
 
 export const createListFromOrder = (orderToken) =>
     request('POST', `/api/lists/from-order/${encodeURIComponent(orderToken)}`)
+
+// ── Deterministic Paste-List-to-Cart Matcher (P2) ──────────────
+export const matchGroceryList = (text) =>
+    request('POST', '/api/catalog/match-list', { text })

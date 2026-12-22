@@ -2611,8 +2611,8 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
                     </div>
                 </div>
 
-                {/* Slot, Substitution & UTR badges */}
-                {(order.delivery_slot || order.substitution_pref || order.payment_ref) && (
+                {/* Slot, Substitution, UTR & GSTIN badges */}
+                {(order.delivery_slot || order.substitution_pref || order.payment_ref || order.customer_gstin) && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                         {order.delivery_slot && (
                             <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
@@ -2629,6 +2629,16 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
                                 UTR: {order.payment_ref}
                             </span>
                         )}
+                        {order.customer_gstin && (
+                            <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: '#f3e8ff', color: '#6b21a8', border: '1px solid #e9d5ff' }}>
+                                GSTIN: {order.customer_gstin}
+                            </span>
+                        )}
+                    </div>
+                )}
+                {order.delivery_note && (
+                    <div style={{ fontSize: 12, color: '#475569', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '6px 10px', marginBottom: 10 }}>
+                        📝 <strong>Note:</strong> {order.delivery_note}
                     </div>
                 )}
 

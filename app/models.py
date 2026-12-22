@@ -51,9 +51,26 @@ class OrderCreate(BaseModel):
     delivery_time: Literal["same_day", "next_day"] = "same_day"
     delivery_slot: Optional[str] = Field(None, max_length=40)
     substitution_pref: Literal["call_me", "best_match", "refund"] = "call_me"
+    delivery_note: Optional[str] = Field(None, max_length=200)
+    customer_gstin: Optional[str] = Field(None, max_length=15)
     address: Optional[AddressDetail] = None
     save_as_home: bool = False
     payment_method: Literal["upi", "cod"] = "cod"
+
+    @field_validator("delivery_note")
+    @classmethod
+    def sanitize_note(cls, v):
+        return sanitize_text(v) if v else None
+
+    @field_validator("customer_gstin")
+    @classmethod
+    def validate_gstin(cls, v):
+        if not v or not v.strip():
+            return None
+        clean = v.strip().upper()
+        if not re.fullmatch(r"^[0-9A-Z]{15}$", clean):
+            raise ValueError("GSTIN must be 15 alphanumeric characters")
+        return clean
 
 class PaymentRefUpdate(BaseModel):
     payment_ref: str = Field(..., min_length=8, max_length=24, pattern=r"^[A-Za-z0-9]+$")
@@ -72,6 +89,8 @@ class OrderOut(BaseModel):
     delivery_slot: Optional[str] = None
     substitution_pref: str = "call_me"
     payment_ref: Optional[str] = None
+    delivery_note: Optional[str] = None
+    customer_gstin: Optional[str] = None
     address: Optional[str] = None
     delivery_otp: Optional[str] = None
     delivered_at: Optional[str] = None
@@ -169,6 +188,9 @@ class ShoppingListUpdate(BaseModel):
     @classmethod
     def sanitize_list_name(cls, v):
         return sanitize_text(v) if v else v
+
+class MatchListRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=3000)
 
 class OTPRequest(BaseModel):
     phone: str = Field(..., description="10-digit Indian phone number")

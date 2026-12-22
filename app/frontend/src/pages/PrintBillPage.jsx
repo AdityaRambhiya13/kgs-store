@@ -82,6 +82,7 @@ export default function PrintBillPage() {
                 </div>
                 <div className="meta-line">Bill No : {billNo}</div>
                 <div className="meta-line">Billed By : Ketan Furia</div>
+                {order.customer_gstin && <div className="meta-line">Customer GSTIN : {order.customer_gstin}</div>}
                 
                 <div className="sep"></div>
                 

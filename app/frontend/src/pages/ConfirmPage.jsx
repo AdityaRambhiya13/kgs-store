@@ -67,6 +67,8 @@ export default function ConfirmPage() {
     const [deliveryTime, setDeliveryTime] = useState('same_day')
     const [deliverySlot, setDeliverySlot] = useState('')
     const [substitutionPref, setSubstitutionPref] = useState('call_me')
+    const [deliveryNote, setDeliveryNote] = useState('')
+    const [customerGstin, setCustomerGstin] = useState('')
     const [paymentMethod, setPaymentMethod] = useState('cod')  // 'upi' | 'cod'
     const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
     const [storeConfig, setStoreConfig] = useState({
@@ -146,6 +148,11 @@ export default function ConfirmPage() {
             }))
             // Only home delivery gets a payment choice; pickup is always COD
             const effectivePayment = deliveryType === 'delivery' ? paymentMethod : 'cod'
+            const cleanGstin = customerGstin.trim().toUpperCase()
+            if (cleanGstin && !/^[0-9A-Z]{15}$/.test(cleanGstin)) {
+                setError('GSTIN must be exactly 15 alphanumeric characters (or leave blank).')
+                setLoading(false); return
+            }
             const payload = {
                 items,
                 total: finalTotal,
@@ -153,6 +160,8 @@ export default function ConfirmPage() {
                 delivery_time: deliveryTime,
                 delivery_slot: deliverySlot || undefined,
                 substitution_pref: substitutionPref,
+                delivery_note: deliveryNote.trim() || undefined,
+                customer_gstin: cleanGstin || undefined,
                 payment_method: effectivePayment
             }
 
@@ -438,7 +447,17 @@ export default function ConfirmPage() {
                                         </div>
                                         <div>
                                             <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Area/Locality *</label>
-                                            <input type="text" className="input" name="area_name" value={addressForm.area_name} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} />
+                                            <input type="text" list="dombivli-areas" className="input" name="area_name" value={addressForm.area_name} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} placeholder="e.g., Gupte Road" />
+                                            <datalist id="dombivli-areas">
+                                                <option value="Gupte Road, Dombivli West" />
+                                                <option value="Vishnu Nagar, Dombivli West" />
+                                                <option value="Garibacha Wada, Dombivli West" />
+                                                <option value="Phadke Road, Dombivli East" />
+                                                <option value="Tilak Nagar, Dombivli East" />
+                                                <option value="Ramnagar, Dombivli East" />
+                                                <option value="Manpada, Dombivli East" />
+                                                <option value="Sagaon, Dombivli East" />
+                                            </datalist>
                                         </div>
                                     </div>
                                     <div className="confirm-address-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
@@ -454,6 +473,10 @@ export default function ConfirmPage() {
                                     <p style={{ fontSize: 11.5, color: '#64748b', marginTop: -4 }}>
                                         Serviceable delivery PINs: {storeConfig.serviceable_pincodes.join(', ')}
                                     </p>
+                                    <div style={{ marginTop: 12 }}>
+                                        <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Delivery Note / Gate Instructions (Optional)</label>
+                                        <input type="text" maxLength={200} className="input" value={deliveryNote} onChange={e => setDeliveryNote(e.target.value)} style={{ padding: '10px', fontSize: 16 }} placeholder="e.g., Leave at security gate, Ring twice" />
+                                    </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '16px' }}>
                                         <input type="checkbox" id="saveAsHome" checked={saveAsHome} onChange={(e) => setSaveAsHome(e.target.checked)} style={{ width: '16px', height: '16px', accentColor: 'var(--primary)' }} />
                                         <label htmlFor="saveAsHome" style={{ fontSize: 14, cursor: 'pointer', margin: 0 }}>Save as Home Address</label>
@@ -462,6 +485,23 @@ export default function ConfirmPage() {
                             )}
 
                             {error && <p className="error-msg" style={{ marginTop: 12 }}>⚠️ {error}</p>}
+
+                            {/* Optional Business / Office GSTIN */}
+                            <div style={{ marginTop: 14, padding: '10px 12px', borderRadius: 12, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                                <label htmlFor="customer-gstin" style={{ display: 'block', fontSize: 12.5, fontWeight: 700, color: '#334155', marginBottom: 4 }}>
+                                    🏢 Buying for Office / Business? Customer GSTIN (Optional)
+                                </label>
+                                <input
+                                    id="customer-gstin"
+                                    type="text"
+                                    maxLength={15}
+                                    className="input"
+                                    value={customerGstin}
+                                    onChange={e => setCustomerGstin(e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, ''))}
+                                    placeholder="15-character GSTIN (leave blank for personal)"
+                                    style={{ padding: '9px 10px', fontSize: 15, background: '#fff' }}
+                                />
+                            </div>
 
                             <motion.button
                                 className="btn btn-primary"

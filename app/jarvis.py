@@ -1652,3 +1652,73 @@ def plan_jarvis_action(
         "warnings": warnings,
         "alternatives": [],
     }
+
+
+def match_grocery_list(raw_text: str, products: List[dict], max_lines: int = 40) -> List[dict]:
+    """Deterministically parse a pasted WhatsApp/plain-text grocery list into candidate catalog SKUs.
+
+    Zero LLM cost — reuses K's strict whole-word + unit + Hindi/Marathi/English synonym matcher.
+    Each returned item requires explicit customer review before adding to cart.
+    """
+    visible_products = [p for p in products if p.get("is_visible", True) is not False]
+    results: List[dict] = []
+    if not raw_text:
+        return results
+
+    lines = [ln.strip() for ln in re.split(r"[\r\n,;]+", raw_text) if ln.strip()]
+    for raw_line in lines[:max_lines]:
+        # Strip bullets / numbering like "1. ", "- ", "• ", "* "
+        line = re.sub(r"^(?:[-•*]+|\d+[.)]\s+)", "", raw_line).strip()
+        if not line:
+            continue
+
+        qty = 1
+        # Trailing multiplier like "x2", "x 3", "2 pcs", "2 packets", "2 pkt"
+        m_trail = re.search(r"\s+(?:x\s*(\d{1,2})|(\d{1,2})\s*(?:pcs?|pack(?:et)?s?|pkts?|nos?|units?|qty))\s*$", line, re.I)
+        if m_trail:
+            qty = max(1, min(100, int(m_trail.group(1) or m_trail.group(2))))
+            line = line[:m_trail.start()].strip()
+        else:
+            # Leading count only when it is a standalone token (not part of "500g" / "250ml") and NOT followed by a unit
+            m_lead = re.match(r"^(\d{1,2})(?:\s*x\s*|\s+(?:pcs?|pkts?|pack(?:et)?s?)\s+|\s+)(?!(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|litre|liter)\b)(.+)$", line, re.I)
+            if m_lead:
+                qty = max(1, min(100, int(m_lead.group(1))))
+                line = m_lead.group(2).strip()
+
+        norm = _normalize_text(line)
+        unit_filter, without_unit = _extract_unit(norm)
+        clean_q = _translate_and_clean_query(without_unit)
+        if not clean_q and unit_filter:
+            clean_q = norm
+
+        primary, alts, top_conf = _find_matching_products(visible_products, clean_q, unit_filter, None, False)
+        seen_ids = set()
+        candidates = []
+        for p in list(primary[:5]) + list(alts[:5]):
+            pid = p.get("id")
+            if pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            slim = _slim_product(p)
+            slim["confidence"] = p.get("confidence", top_conf or 75)
+            slim["in_stock"] = p.get("in_stock", True) is not False
+            slim["mrp"] = p.get("mrp", p.get("price", 0))
+            candidates.append(slim)
+            if len(candidates) >= 5:
+                break
+
+        # Prefer in-stock candidate as default best match
+        in_stock_cands = [c for c in candidates if c.get("in_stock", True)]
+        best = in_stock_cands[0] if in_stock_cands else (candidates[0] if candidates else None)
+
+        results.append({
+            "raw_line": raw_line,
+            "parsed_query": clean_q or line,
+            "unit_filter": unit_filter,
+            "quantity": qty,
+            "status": "matched" if best else "not_found",
+            "best_match": best,
+            "candidates": candidates,
+        })
+
+    return results

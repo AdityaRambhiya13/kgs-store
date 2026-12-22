@@ -88,7 +88,7 @@ from database import (
     update_order_payment_ref,
     get_shopping_lists, create_shopping_list, update_shopping_list, delete_shopping_list
 )
-from jarvis import plan_jarvis_action, detect_language
+from jarvis import plan_jarvis_action, detect_language, match_grocery_list
 
 from models import (
 
@@ -97,7 +97,7 @@ from models import (
     OTPRequest, OTPVerifyRequest, CustomerOut, SignupRequest, LoginRequest, ForgotPinQuestionRequest, ForgotPinVerifyRequest, ResetPinRequest,
     CategoryMakeOfficial, CategoryRename, ChangePinRequest, ProfileUpdateRequest, AdminResetPinRequest, StoreStatusOut, StoreStatusUpdate,
     JarvisCommandRequest, JarvisApplyRequest, JarvisUndoRequest, PaymentRefUpdate,
-    ShoppingListCreate, ShoppingListUpdate
+    ShoppingListCreate, ShoppingListUpdate, MatchListRequest
 
 )
 
@@ -727,6 +727,8 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
         order.payment_method,
         order.substitution_pref,
         safe_slot,
+        order.delivery_note,
+        order.customer_gstin,
     )
 
     response = {
@@ -1787,6 +1789,19 @@ async def api_admin_set_store_status(body: StoreStatusUpdate, admin: dict = Depe
         "message": updated["message"]
     })
     return updated
+
+
+@app.post("/api/catalog/match-list")
+def api_match_grocery_list(body: MatchListRequest, request: Request):
+    """Deterministically match pasted WhatsApp/text grocery list lines against live catalog."""
+    check_rate_limit(request, limit=30, window=60, scope="match-list")
+    products = get_cached_products()
+    matches = match_grocery_list(body.text, products, max_lines=40)
+    return {
+        "matches": matches,
+        "matched_count": sum(1 for m in matches if m["status"] == "matched"),
+        "total_lines": len(matches),
+    }
 
 
 # ── Saved Monthly Grocery Baskets / Shopping Lists (P1) ──────

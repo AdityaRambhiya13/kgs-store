@@ -220,6 +220,12 @@ def init_db():
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='delivery_slot') THEN
                     ALTER TABLE orders ADD COLUMN delivery_slot TEXT;
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='delivery_note') THEN
+                    ALTER TABLE orders ADD COLUMN delivery_note TEXT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='customer_gstin') THEN
+                    ALTER TABLE orders ADD COLUMN customer_gstin TEXT;
+                END IF;
             END $$;
 
             -- Customers table
@@ -720,7 +726,7 @@ def get_all_customers():
 
 # ── Orders ────────────────────────────────────────────────
 
-def create_order(phone: str, items: list, total: float, delivery_type: str = "pickup", delivery_time: str = "same_day", address: "Optional[str]" = None, payment_method: str = "cod", substitution_pref: str = "call_me", delivery_slot: "Optional[str]" = None) -> tuple:
+def create_order(phone: str, items: list, total: float, delivery_type: str = "pickup", delivery_time: str = "same_day", address: "Optional[str]" = None, payment_method: str = "cod", substitution_pref: str = "call_me", delivery_slot: "Optional[str]" = None, delivery_note: "Optional[str]" = None, customer_gstin: "Optional[str]" = None) -> tuple:
     """Create a new order and return the generated token and optional delivery OTP."""
     conn = get_connection()
     try:
@@ -744,10 +750,11 @@ def create_order(phone: str, items: list, total: float, delivery_type: str = "pi
             delivery_otp = str(secrets.randbelow(9000) + 1000)
 
         safe_sub = substitution_pref if substitution_pref in ("call_me", "best_match", "refund") else "call_me"
+        safe_gstin = customer_gstin.strip().upper() if customer_gstin and customer_gstin.strip() else None
 
         cursor.execute(
-            "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, substitution_pref, delivery_slot) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (token, phone, items_json, "Processing", total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, safe_sub, delivery_slot),
+            "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, substitution_pref, delivery_slot, delivery_note, customer_gstin) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (token, phone, items_json, "Processing", total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, safe_sub, delivery_slot, delivery_note, safe_gstin),
         )
 
         conn.commit()

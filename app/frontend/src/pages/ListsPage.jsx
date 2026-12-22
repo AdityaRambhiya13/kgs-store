@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { getShoppingLists, createShoppingList, deleteShoppingList } from '../api'
+import { getShoppingLists, createShoppingList, deleteShoppingList, matchGroceryList } from '../api'
 import { useCart } from '../CartContext'
 import { formatINR } from '../utils/pricing'
 
@@ -14,6 +14,90 @@ export default function ListsPage() {
   const [notice, setNotice] = useState('')
   const [newName, setNewName] = useState('Monthly Ration')
   const [saving, setSaving] = useState(false)
+
+  // P2: Deterministic WhatsApp / text-list parser
+  const [rawListText, setRawListText] = useState('')
+  const [matching, setMatching] = useState(false)
+  const [matchRows, setMatchRows] = useState([]) // [{ ...row, selected: bool, chosenId: number|null, qty: number }]
+
+  const handleMatchList = async (e) => {
+    e.preventDefault()
+    if (!rawListText.trim()) return
+    setMatching(true)
+    setError('')
+    setNotice('')
+    try {
+      const res = await matchGroceryList(rawListText)
+      const rows = (res?.matches || []).map(m => ({
+        ...m,
+        selected: m.status === 'matched' && m.best_match?.in_stock !== false,
+        chosenId: m.best_match?.id ?? null,
+        qty: m.quantity || 1,
+      }))
+      setMatchRows(rows)
+      if (rows.length === 0) setNotice('No grocery items detected in the pasted text.')
+    } catch (err) {
+      setError(err?.message || 'Could not match list right now.')
+    } finally {
+      setMatching(false)
+    }
+  }
+
+  const getChosenCandidate = (row) =>
+    (row.candidates || []).find(c => c.id === row.chosenId) || row.best_match || null
+
+  const handleAddMatchedToCart = () => {
+    let added = 0
+    matchRows.forEach(row => {
+      if (!row.selected) return
+      const cand = getChosenCandidate(row)
+      if (!cand || cand.in_stock === false) return
+      addToCart({
+        id: cand.id,
+        name: cand.name,
+        price: Number(cand.price || 0),
+        mrp: Number(cand.mrp || cand.price || 0),
+        unit: cand.unit || 'pc',
+        image_url: cand.image_url || '',
+        in_stock: cand.in_stock !== false,
+      }, Math.max(1, Math.min(100, Number(row.qty) || 1)))
+      added += 1
+    })
+    if (added > 0) {
+      setNotice(`✓ Added ${added} matched item${added !== 1 ? 's' : ''} to your cart!`)
+      navigate('/confirm')
+    } else {
+      setNotice('Select at least one in-stock matched item to add.')
+    }
+  }
+
+  const handleSaveMatchedAsList = async () => {
+    const picked = matchRows
+      .filter(r => r.selected)
+      .map(r => ({ cand: getChosenCandidate(r), qty: r.qty }))
+      .filter(x => x.cand)
+    if (picked.length === 0) {
+      setNotice('Select at least one matched item to save.')
+      return
+    }
+    const listLabel = (newName || 'Pasted Grocery List').trim()
+    setSaving(true)
+    setError('')
+    try {
+      await createShoppingList(
+        listLabel,
+        picked.map(x => ({ product_id: x.cand.id, quantity: Math.max(1, Math.min(100, Number(x.qty) || 1)) }))
+      )
+      setNotice(`✓ Saved "${listLabel}" (${picked.length} items)!`)
+      setMatchRows([])
+      setRawListText('')
+      await loadLists()
+    } catch (err) {
+      setError(err?.message || 'Failed to save matched list.')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const loadLists = useCallback(async () => {
     setLoading(true)
@@ -119,7 +203,7 @@ export default function ListsPage() {
         </div>
 
         {/* Save current cart form */}
-        <form onSubmit={handleSaveCartAsList} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 14, padding: 14, marginBottom: 18 }}>
+        <form onSubmit={handleSaveCartAsList} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 14, padding: 14, marginBottom: 16 }}>
           <label htmlFor="new-list-name" style={{ display: 'block', fontSize: 12.5, fontWeight: 700, color: '#1e3a8a', marginBottom: 8 }}>
             Save current cart ({cartItems.length} item{cartItems.length !== 1 ? 's' : ''}) as a reusable list
           </label>
@@ -138,6 +222,108 @@ export default function ListsPage() {
               {saving ? 'Saving...' : '+ Save Cart'}
             </button>
           </div>
+        </form>
+
+        {/* P2: Deterministic WhatsApp / Plain-Text List Parser */}
+        <form onSubmit={handleMatchList} style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 14, padding: 14, marginBottom: 18 }}>
+          <label htmlFor="paste-list-input" style={{ display: 'block', fontSize: 13, fontWeight: 800, color: '#166534', marginBottom: 4 }}>
+            💬 Paste WhatsApp / Text Grocery List
+          </label>
+          <p style={{ fontSize: 12, color: '#475569', margin: '0 0 8px' }}>
+            One item per line (supports English, Hindi &amp; Marathi — e.g. <em>2 amul butter 100g</em>, <em>1kg atta</em>, <em>500g sakhar</em>). You always review matches before adding.
+          </p>
+          <textarea
+            id="paste-list-input"
+            rows={4}
+            maxLength={3000}
+            className="input"
+            value={rawListText}
+            onChange={e => setRawListText(e.target.value)}
+            placeholder={'2 amul butter 100g\n1kg atta\n500g sakhar'}
+            style={{ width: '100%', fontSize: 15, padding: '10px 12px', background: '#fff', resize: 'vertical', marginBottom: 10 }}
+          />
+          <button type="submit" className="btn btn-primary" disabled={matching || !rawListText.trim()} style={{ background: '#16a34a' }}>
+            {matching ? 'Matching items...' : '🔍 Match Items from Catalog'}
+          </button>
+
+          {matchRows.length > 0 && (
+            <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0f172a' }}>
+                Review Matches ({matchRows.filter(r => r.selected).length} selected)
+              </div>
+              {matchRows.map((row, idx) => {
+                const cand = getChosenCandidate(row)
+                const isOos = cand && cand.in_stock === false
+                return (
+                  <div key={`${row.raw_line}-${idx}`} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <input
+                        type="checkbox"
+                        checked={row.selected}
+                        disabled={!cand || isOos}
+                        onChange={e => setMatchRows(prev => prev.map((r, i) => i === idx ? { ...r, selected: e.target.checked } : r))}
+                        aria-label={`Select ${row.raw_line}`}
+                      />
+                      <span style={{ fontSize: 12, color: '#64748b', flex: '1 1 140px' }}>
+                        &ldquo;{row.raw_line}&rdquo;
+                      </span>
+                      {cand && (
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={row.qty}
+                          onChange={e => setMatchRows(prev => prev.map((r, i) => i === idx ? { ...r, qty: Math.max(1, Math.min(100, Number(e.target.value) || 1)) } : r))}
+                          aria-label={`Quantity for ${cand.name}`}
+                          style={{ width: 58, padding: '4px 6px', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 13 }}
+                        />
+                      )}
+                    </div>
+                    {cand ? (
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <select
+                          value={row.chosenId || cand.id}
+                          onChange={e => {
+                            const newId = Number(e.target.value)
+                            const nextCand = (row.candidates || []).find(c => c.id === newId)
+                            setMatchRows(prev => prev.map((r, i) => i === idx ? { ...r, chosenId: newId, selected: nextCand?.in_stock !== false } : r))
+                          }}
+                          style={{ flex: '1 1 200px', padding: '6px 8px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 13, background: '#f8fafc' }}
+                        >
+                          {(row.candidates || [cand]).map(c => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} — ₹{c.price}{c.in_stock === false ? ' (Out of stock)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                        {isOos && <span style={{ fontSize: 11, color: '#b91c1c', fontWeight: 700 }}>Out of stock</span>}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: '#b45309', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span>No exact match found.</span>
+                        <a
+                          href={`https://wa.me/919987502271?text=${encodeURIComponent(`Hi KGS, do you have "${row.raw_line}" available?`)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: '#15803d', fontWeight: 700, textDecoration: 'none' }}
+                        >
+                          Ask on WhatsApp →
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: 6 }}>
+                <button type="button" className="btn btn-ghost" style={{ border: '1px solid #cbd5e1', fontSize: 13 }} onClick={handleSaveMatchedAsList} disabled={saving}>
+                  📋 Save as Basket
+                </button>
+                <button type="button" className="btn btn-primary" style={{ fontSize: 13 }} onClick={handleAddMatchedToCart}>
+                  🛒 Add Selected to Cart
+                </button>
+              </div>
+            </div>
+          )}
         </form>
 
         {notice && (
