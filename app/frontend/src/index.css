@@ -3,7 +3,7 @@
    Font: Poppins | Colors: Blue + Orange
    ================================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800;900&display=swap');
+/* Fonts are preloaded non-blocking via <link> in index.html */
 
 /* ── Reset ───────────────────────────────────────────────────── */
 *, *::before, *::after {
@@ -4830,5 +4830,36 @@ p { line-height: 1.6; }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ── Wave 3: Mobile tap targets (≥44px), responsive modals & address grid ── */
+.pc-step-btn,
+.pc-fav-btn,
+.rec-fav-btn,
+.pdm-close,
+.cart-close {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pdm-container,
+.cart-panel {
+  max-height: 92dvh;
+}
+
+@media (max-width: 480px) {
+  .address-grid,
+  .confirm-address-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+@media (min-width: 768px) {
+  .mobile-cart-bar {
+    display: none !important;
   }
 }

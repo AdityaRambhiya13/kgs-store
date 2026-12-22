@@ -1,0 +1,47 @@
+"""Zero-DB unit tests for backend analytics aggregation and order state rules."""
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app"))
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+
+# Ensure import works without needing live Postgres credentials
+os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+
+from database import compute_analytics_summary
+
+
+def test_analytics_excludes_cancelled_and_unverified_upi():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    today = datetime.now(ist).strftime("%Y-%m-%d 10:00:00")
+    orders = [
+        {"token": "KGS-1", "phone": "9999999991", "status": "Delivered", "payment_method": "cod", "payment_status": "paid", "total": 500.0, "timestamp": today, "items_json": '[{"name":"Atta 5kg","price":250,"quantity":2,"subtotal":500}]'},
+        {"token": "KGS-2", "phone": "9999999991", "status": "Ready for Pickup", "payment_method": "upi", "payment_status": "paid", "total": 300.0, "timestamp": today, "items_json": '[{"name":"Ghee 500ml","price":300,"quantity":1,"subtotal":300}]'},
+        {"token": "KGS-3", "phone": "9999999992", "status": "Cancelled", "payment_method": "cod", "payment_status": "pending", "total": 999.0, "timestamp": today, "items_json": "[]"},
+        {"token": "KGS-4", "phone": "9999999993", "status": "Processing", "payment_method": "upi", "payment_status": "pending", "total": 450.0, "timestamp": today, "items_json": "[]"},
+        {"token": "KGS-5", "phone": "9999999994", "status": "Processing", "payment_method": "upi", "payment_status": "rejected", "total": 700.0, "timestamp": today, "items_json": "[]"},
+    ]
+    products = [
+        {"id": 1, "in_stock": True, "is_visible": True},
+        {"id": 2, "in_stock": False, "is_visible": True},
+        {"id": 3, "in_stock": True, "is_visible": False},
+    ]
+
+    summary = compute_analytics_summary(orders, products, days=30)
+    assert summary["total_orders"] == 5
+    assert summary["valid_orders"] == 2
+    assert summary["cancelled_orders"] == 1
+    assert summary["pending_upi_orders"] == 1
+    assert summary["rejected_upi_orders"] == 1
+    assert summary["total_revenue"] == 800.0
+    assert summary["today_revenue"] == 800.0
+    assert summary["aov"] == 400.0
+    assert summary["payment_split"]["cod"]["revenue"] == 500.0
+    assert summary["payment_split"]["upi"]["revenue"] == 300.0
+    assert summary["customers"]["unique"] == 1
+    assert summary["customers"]["repeat"] == 1
+    assert summary["catalog"]["out_of_stock"] == 1
+    assert summary["catalog"]["hidden"] == 1
+    assert summary["top_skus"][0]["name"] == "Atta 5kg"

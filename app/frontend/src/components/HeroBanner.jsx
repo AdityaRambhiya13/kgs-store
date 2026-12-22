@@ -5,25 +5,29 @@ import { motion, AnimatePresence } from 'framer-motion'
 const SLIDES = [
   {
     id: 1,
-    image: '/kgs-banner.png',
+    image: '/kgs-banner.webp',
+    alt: 'Ketan General Stores — Fresh groceries, grains and daily essentials in Dombivali',
     targetCategory: 'All',
     cta: 'Shop Now',
   },
   {
     id: 2,
-    image: '/hero-banner.png',
+    image: '/hero-banner.webp',
+    alt: 'Parachute New collection available at Ketan General Stores',
     targetCategory: 'Parachute New',
     cta: 'Check Out Now',
   },
   {
     id: 3,
-    image: '/dehaat-banner.png',
+    image: '/dehaat-banner.webp',
+    alt: 'Dehaat Honest Farms products at Ketan General Stores',
     targetCategory: 'Dehaat Products',
     cta: 'Check Out Now',
   },
   {
     id: 4,
-    image: '/organic-india-banner.png',
+    image: '/organic-india-banner.webp',
+    alt: 'Organic India wellness & pantry products at Ketan General Stores',
     targetCategory: 'Organic India',
     cta: 'Check Out Now',
   }
@@ -115,11 +119,10 @@ export default function HeroBanner() {
           key={slide.id}
           className="hero-slide"
           style={{
-            background: slide.gradient || 'none',
-            backgroundImage: slide.image ? `url(${slide.image})` : 'none',
-            backgroundSize: 'cover',
-            backgroundPosition: 'center 20%', // Shorter concisely cropped view favoring the top branding/text
-            cursor: 'pointer'
+            background: slide.gradient || '#f1f5f9',
+            cursor: 'pointer',
+            position: 'relative',
+            overflow: 'hidden',
           }}
           onClick={() => handleBannerClick(slide)}
           custom={direction}
@@ -133,9 +136,26 @@ export default function HeroBanner() {
           exit="exit"
           transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
         >
+          {/* Real <img> for faster LCP discovery and screen-reader alt text */}
+          {slide.image && (
+            <img
+              src={slide.image}
+              alt={slide.alt || slide.cta}
+              fetchPriority={slide.id === 1 ? 'high' : 'auto'}
+              loading={slide.id === 1 ? 'eager' : 'lazy'}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                objectPosition: 'center 20%',
+              }}
+            />
+          )}
           {/* For full image banners */}
           {slide.image && (
-            <div className="hero-image-overlay">
+            <div className="hero-image-overlay" style={{ position: 'relative', zIndex: 2 }}>
               <motion.button
                 className="hero-overlay-cta"
                 whileHover={{ scale: 1.05 }}

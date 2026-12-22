@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import { Routes, Route, useLocation, Navigate, useNavigate } from 'react-router-dom'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
 import { useAuth } from './AuthContext'
 import { FavoritesProvider } from './FavoritesContext'
 import { adminLogin, getStoreStatus } from './api'
@@ -20,11 +20,11 @@ const ForgotPinPage = lazy(() => import('./pages/ForgotPinPage'))
 const ResetPinPage = lazy(() => import('./pages/ResetPinPage'))
 const ImageMapper = lazy(() => import('./pages/ImageMapper'))
 const CategoryMapper = lazy(() => import('./pages/CategoryMapper'))
-const TestPage = lazy(() => import('./pages/TestPage'))
 const ProductRenamer = lazy(() => import('./pages/ProductRenamer'))
 const PrintBillPage = lazy(() => import('./pages/PrintBillPage'))
 const UPIPaymentPage = lazy(() => import('./pages/UPIPaymentPage'))
 const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'))
+const LegalPage = lazy(() => import('./pages/LegalPage'))
 
 import CartPanel from './components/CartPanel'
 import MobileCartBar from './components/MobileCartBar'
@@ -97,6 +97,16 @@ function AdminRoute({ children }) {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    const onAuthError = () => {
+      localStorage.removeItem('adminToken')
+      setAuthed(false)
+      setError('Session expired. Please sign in again.')
+    }
+    window.addEventListener('admin-auth-error', onAuthError)
+    return () => window.removeEventListener('admin-auth-error', onAuthError)
+  }, [])
 
   const handleLogin = async (e) => {
     e?.preventDefault()
@@ -312,6 +322,7 @@ export default function App() {
   }
 
   return (
+    <MotionConfig reducedMotion="user">
     <FavoritesProvider>
       <>
         {!isAuthPage && (
@@ -351,6 +362,9 @@ export default function App() {
               <Route path="/admin/print/:token"    element={<AdminRoute><PrintBillPage /></AdminRoute>} />
               <Route path="/pay/upi"               element={<ProtectedRoute><UPIPaymentPage /></ProtectedRoute>} />
               <Route path="/privacy"               element={<PrivacyPolicy />} />
+              <Route path="/terms"                 element={<LegalPage page="terms" />} />
+              <Route path="/refund-policy"         element={<LegalPage page="refund" />} />
+              <Route path="/faq"                   element={<LegalPage page="faq" />} />
             </Routes>
           </Suspense>
         </AnimatePresence>
@@ -362,5 +376,6 @@ export default function App() {
         <InstallPrompt />
       </>
     </FavoritesProvider>
+    </MotionConfig>
   )
 }

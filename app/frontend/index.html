@@ -27,16 +27,38 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />
 
-    <!-- FONTS — preconnect first, then preload critical weights, then full stylesheet -->
+    <!-- FONTS — preconnect first, then preload matching stylesheet weights -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="canonical" href="https://ketanstores.in/" />
 
-    <!-- Preload the most-used font weight to prevent FOUT -->
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800;900&display=swap" />
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800;900&display=swap" />
     <link
       href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800;900&display=swap"
       rel="stylesheet"
     />
+
+    <!-- Structured Data (LocalBusiness / GroceryStore) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "GroceryStore",
+        "name": "Ketan General Stores",
+        "url": "https://ketanstores.in/",
+        "telephone": "+919987502271",
+        "priceRange": "₹",
+        "openingHours": "Mo-Su 09:00-22:00",
+        "address": {
+          "@type": "PostalAddress",
+          "streetAddress": "G3, G4, Vasant Chamber, Gupte Road",
+          "addressLocality": "Dombivali West",
+          "addressRegion": "MH",
+          "postalCode": "421202",
+          "addressCountry": "IN"
+        },
+        "areaServed": "Dombivali"
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

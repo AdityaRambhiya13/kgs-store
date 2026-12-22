@@ -898,6 +898,10 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
         )}
       </AnimatePresence>
 
+      <h1 className="sr-only" style={{ position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0,0,0,0)', whiteSpace: 'nowrap', border: 0 }}>
+        Ketan General Stores — Fresh Groceries in Dombivali
+      </h1>
+
       {/* Hero Banner — only when not searching and on home page */}
       {!isSearchMode && activeCategory === 'All' && (
         <div className="hero-banner-container container">
@@ -1025,10 +1029,17 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
         )}
 
         {error && !loading && (
-          <div className="empty-state">
+          <div className="empty-state" role="alert">
             <div className="emoji">⚠️</div>
-            <h3>Couldn't load products</h3>
+            <h3>Couldn&apos;t load products</h3>
             <p>{error}</p>
+            <button
+              className="btn btn-primary"
+              style={{ marginTop: 16 }}
+              onClick={() => window.location.reload()}
+            >
+              🔄 Retry
+            </button>
           </div>
         )}
 

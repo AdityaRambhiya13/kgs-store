@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Disallow: /manage-store-99
+Disallow: /admin/
+Disallow: /orders
+Disallow: /profile
+Disallow: /pay/
+Disallow: /confirm
+Disallow: /status/
+
+Sitemap: https://ketanstores.in/sitemap.xml

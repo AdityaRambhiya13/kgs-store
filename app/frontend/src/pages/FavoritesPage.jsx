@@ -15,21 +15,31 @@ export default function FavoritesPage() {
   const navigate = useNavigate()
   const [products, setProducts] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [selectedProductDetails, setSelectedProductDetails] = useState(null)
+
+  const loadFavorites = () => {
+    if (!user) return
+    setLoading(true)
+    setError('')
+    getFavorites()
+      .then(data => {
+        setProducts(Array.isArray(data) ? data : [])
+        setLoading(false)
+      })
+      .catch(err => {
+        setError(err?.message || 'Could not load favorites. Please try again.')
+        setLoading(false)
+      })
+  }
 
   useEffect(() => {
     if (!user) {
       navigate('/login')
       return
     }
-    setLoading(true)
-    getFavorites()
-      .then(data => {
-        setProducts(Array.isArray(data) ? data : [])
-        setLoading(false)
-      })
-      .catch(() => setLoading(false))
-  }, [user])
+    loadFavorites()
+  }, [user, navigate])
 
   // Remove un-favorited products from the list with animation
   const visibleProducts = products.filter(p => isFavorite(p.id))
@@ -76,9 +86,21 @@ export default function FavoritesPage() {
         <span className="fav-count">{visibleProducts.length} item{visibleProducts.length !== 1 ? 's' : ''}</span>
       </div>
 
+      {/* Error State */}
+      {error && (
+        <div className="empty-state" role="alert" style={{ margin: '24px 16px' }}>
+          <div className="emoji">⚠️</div>
+          <h3>Couldn&apos;t load favorites</h3>
+          <p>{error}</p>
+          <button className="btn btn-primary" style={{ marginTop: 16 }} onClick={loadFavorites}>
+            🔄 Retry
+          </button>
+        </div>
+      )}
+
       {/* Empty State */}
       <AnimatePresence>
-        {visibleProducts.length === 0 && (
+        {!error && visibleProducts.length === 0 && (
           <motion.div
             className="fav-empty"
             initial={{ opacity: 0, y: 20 }}

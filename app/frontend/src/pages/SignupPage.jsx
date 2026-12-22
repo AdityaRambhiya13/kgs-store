@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { signup } from '../api'
 import { motion } from 'framer-motion'
@@ -17,10 +17,12 @@ export default function SignupPage() {
     const [loading, setLoading] = useState(false)
     const navigate = useNavigate()
 
-    // Redirect if already logged in
-    if (!authLoading && user) {
-        navigate('/')
-    }
+    // Redirect if already logged in (inside useEffect, never during render)
+    useEffect(() => {
+        if (!authLoading && user) {
+            navigate('/', { replace: true })
+        }
+    }, [authLoading, user, navigate])
 
     const handleChange = (e) => {
         const { name, value } = e.target
@@ -55,6 +57,7 @@ export default function SignupPage() {
                 animate={{ opacity: 1, y: 0 }}
                 style={{ width: '100%', maxWidth: '450px' }}
             >
+                <Link to="/" style={{ display: 'inline-block', marginBottom: 16, fontSize: 13, fontWeight: 600, color: 'var(--text-muted)', textDecoration: 'none' }}>← Back to Shop</Link>
                 <h2 style={{ fontSize: 24, fontWeight: 800, marginBottom: 8, color: 'var(--primary)' }}>Create Account</h2>
                 <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 24 }}>
                     Join Ketan General Stores today

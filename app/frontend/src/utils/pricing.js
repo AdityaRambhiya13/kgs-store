@@ -4,25 +4,22 @@
  */
 
 /**
- * Calculates MRP based on price and product ID (for pseudo-randomness).
- * Returns an integer rounded to the nearest 5.
+ * Returns the real database MRP when strictly greater than selling price.
+ * Never fabricates synthetic MRP markups.
  * @param {number} price
- * @param {number} id
+ * @param {number} _id
+ * @param {number} dbMrp
  * @returns {number}
  */
-export function getMRP(price, id = 1, dbMrp = 0) {
+export function getMRP(price, _id = 1, dbMrp = 0) {
+  const numPrice = Number(price) || 0;
   if (dbMrp !== undefined && dbMrp !== null) {
     const numMrp = parseFloat(dbMrp);
-    if (numMrp > price) {
+    if (Number.isFinite(numMrp) && numMrp > numPrice) {
       return numMrp;
-    } else if (numMrp > 0) {
-      // If dbMrp is set but <= price, it means there's no discount, so return price
-      return price;
     }
   }
-  // 10% to 35% markup based on product ID
-  const pct = 10 + ((id * 3 + 7) % 26);
-  return Math.ceil((price * (1 + pct / 100)) / 5) * 5;
+  return numPrice;
 }
 
 /**

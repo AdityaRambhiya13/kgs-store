@@ -111,6 +111,17 @@ def release_connection(conn):
         except Exception as e:
             print(f"Error releasing connection: {e}")
 
+def close_pool():
+    global _db_pool
+    if _db_pool is not None:
+        try:
+            _db_pool.closeall()
+            print("Connection Pool Closed.")
+        except Exception as e:
+            print(f"Error closing pool: {e}")
+        finally:
+            _db_pool = None
+
 def init_db():
     """Create tables and run migrations in a single batch to minimize latency."""
     conn = get_connection()
@@ -157,6 +168,15 @@ def init_db():
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='display_order') THEN
                     ALTER TABLE products ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0;
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='stock_qty') THEN
+                    ALTER TABLE products ADD COLUMN stock_qty INTEGER;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='low_stock_threshold') THEN
+                    ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER NOT NULL DEFAULT 5;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='cost_price') THEN
+                    ALTER TABLE products ADD COLUMN cost_price REAL;
+                END IF;
             END $$;
 
             -- Fix any 0.0 or null MRPs to match price
@@ -188,6 +208,9 @@ def init_db():
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='payment_status') THEN
                     ALTER TABLE orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'pending';
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='otp_attempts') THEN
+                    ALTER TABLE orders ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0;
+                END IF;
             END $$;
 
             -- Customers table
@@ -208,6 +231,9 @@ def init_db():
                 END IF;
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='security_answer_hash') THEN
                     ALTER TABLE customers ADD COLUMN security_answer_hash TEXT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='token_version') THEN
+                    ALTER TABLE customers ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;
                 END IF;
             END $$;
 
@@ -273,6 +299,35 @@ def init_db():
                 created_at TEXT NOT NULL,
                 reverted_at TEXT
             );
+
+            -- Unified Admin Audit Logs (manual edits, order status, payments, store status)
+            CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                id SERIAL PRIMARY KEY,
+                actor TEXT NOT NULL DEFAULT 'admin',
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            -- Order cancellation records
+            CREATE TABLE IF NOT EXISTS order_cancellations (
+                id SERIAL PRIMARY KEY,
+                order_token TEXT NOT NULL,
+                phone TEXT,
+                reason TEXT,
+                cancelled_by TEXT NOT NULL DEFAULT 'customer',
+                created_at TEXT NOT NULL
+            );
+
+            -- Performance indexes (Wave 4)
+            CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders (phone);
+            CREATE INDEX IF NOT EXISTS idx_orders_status_payment ON orders (status, payment_status);
+            CREATE INDEX IF NOT EXISTS idx_orders_timestamp ON orders (timestamp DESC);
+            CREATE INDEX IF NOT EXISTS idx_customers_email ON customers (email);
+            CREATE INDEX IF NOT EXISTS idx_jarvis_logs_status ON jarvis_action_logs (status, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (id DESC);
         """
         cursor.execute(setup_sql)
 
@@ -569,14 +624,14 @@ def get_customer_by_email(email: str):
     finally:
         release_connection(conn)
 
-def create_or_update_customer(phone: str, name: "Optional[str]" = None, email: "Optional[str]" = None, address: "Optional[str]" = None, pin_hash: "Optional[str]" = None, security_question: "Optional[str]" = None, security_answer_hash: "Optional[str]" = None):
+def create_or_update_customer(phone: str, name: "Optional[str]" = None, email: "Optional[str]" = None, address: "Optional[str]" = None, pin_hash: "Optional[str]" = None, security_question: "Optional[str]" = None, security_answer_hash: "Optional[str]" = None, bump_token_version: bool = False):
     """Insert or update customer details."""
     existing = get_customer(phone)
     conn = get_connection()
     try:
         if existing:
             # Update existing
-            if name or email or address or pin_hash or security_question or security_answer_hash:
+            if name or email or address or pin_hash or security_question or security_answer_hash or bump_token_version:
                 query = "UPDATE customers SET "
                 params = []
                 if name:
@@ -597,6 +652,8 @@ def create_or_update_customer(phone: str, name: "Optional[str]" = None, email: "
                 if security_answer_hash:
                     query += "security_answer_hash = %s, "
                     params.append(security_answer_hash)
+                if bump_token_version:
+                    query += "token_version = COALESCE(token_version, 0) + 1, "
                 
                 query = query.rstrip(', ')
                 query += " WHERE phone = %s"
@@ -1638,3 +1695,184 @@ def get_jarvis_logs(limit: int = 25) -> list:
         return []
     finally:
         release_connection(conn)
+
+
+# ── Unified Admin Audit Logs & Analytics Helpers (Wave 4) ────
+
+def log_admin_audit(action: str, entity_type: str, entity_id: "Optional[str]" = None, details: "Optional[dict]" = None, actor: str = "admin"):
+    """Best-effort insert into admin_audit_logs."""
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO admin_audit_logs (actor, action, entity_type, entity_id, details_json, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (actor, action, entity_type, str(entity_id) if entity_id is not None else None, json.dumps(details or {}), datetime.now().isoformat())
+        )
+        conn.commit()
+    except Exception as e:
+        print(f"Warning: failed to log admin audit ({action}): {e}")
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    finally:
+        release_connection(conn)
+
+
+def get_admin_audit_logs(limit: int = 50) -> list:
+    """Fetch recent admin audit log entries."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM admin_audit_logs ORDER BY id DESC LIMIT %s", (max(1, min(int(limit), 200)),))
+        rows = cursor.fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["details"] = json.loads(d.get("details_json") or "{}")
+            except Exception:
+                d["details"] = {}
+            out.append(d)
+        return out
+    except Exception as e:
+        print(f"Error fetching admin audit logs: {e}")
+        return []
+    finally:
+        release_connection(conn)
+
+
+def compute_analytics_summary(orders: list, products: list, days: int = 30) -> dict:
+    """Pure, testable analytics aggregation (IST-aware) excluding cancelled & rejected/unverified UPI orders."""
+    from datetime import timedelta, timezone
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist)
+    cutoff_date = (now_ist - timedelta(days=max(1, days) - 1)).date()
+    today_str = now_ist.date().isoformat()
+
+    total_orders = 0
+    valid_orders = 0
+    cancelled_orders = 0
+    pending_upi_orders = 0
+    rejected_upi_orders = 0
+    total_revenue = 0.0
+    today_revenue = 0.0
+    today_orders = 0
+    cod_revenue = 0.0
+    upi_revenue = 0.0
+    cod_count = 0
+    upi_count = 0
+
+    daily_map = {}
+    sku_map = {}
+    customer_order_counts = {}
+
+    for o in orders:
+        ts_raw = str(o.get("timestamp") or "")
+        date_str = ts_raw[:10] if len(ts_raw) >= 10 else ""
+        try:
+            o_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else None
+        except ValueError:
+            o_date = None
+
+        if o_date and o_date < cutoff_date:
+            continue
+
+        total_orders += 1
+        status = str(o.get("status") or "")
+        pay_method = str(o.get("payment_method") or "cod").lower()
+        pay_status = str(o.get("payment_status") or "pending").lower()
+        amount = float(o.get("total") or 0.0)
+        phone = str(o.get("phone") or "").strip()
+
+        if status == "Cancelled":
+            cancelled_orders += 1
+            continue
+        if pay_method == "upi" and pay_status == "rejected":
+            rejected_upi_orders += 1
+            continue
+        if pay_method == "upi" and pay_status != "paid":
+            pending_upi_orders += 1
+            continue
+
+        valid_orders += 1
+        total_revenue += amount
+        if date_str == today_str:
+            today_revenue += amount
+            today_orders += 1
+
+        if pay_method == "upi":
+            upi_revenue += amount
+            upi_count += 1
+        else:
+            cod_revenue += amount
+            cod_count += 1
+
+        if phone:
+            customer_order_counts[phone] = customer_order_counts.get(phone, 0) + 1
+
+        if date_str:
+            bucket = daily_map.setdefault(date_str, {"date": date_str, "revenue": 0.0, "orders": 0})
+            bucket["revenue"] = round(bucket["revenue"] + amount, 2)
+            bucket["orders"] += 1
+
+        try:
+            items = json.loads(o.get("items_json") or "[]")
+        except Exception:
+            items = []
+        for it in items:
+            name = str(it.get("name") or "Unknown").strip()
+            qty = int(it.get("quantity") or 0)
+            rev = float(it.get("subtotal") or (float(it.get("price") or 0.0) * qty))
+            s = sku_map.setdefault(name, {"name": name, "units": 0, "revenue": 0.0})
+            s["units"] += qty
+            s["revenue"] = round(s["revenue"] + rev, 2)
+
+    repeat_customers = sum(1 for c in customer_order_counts.values() if c >= 2)
+    unique_customers = len(customer_order_counts)
+    aov = round(total_revenue / valid_orders, 2) if valid_orders > 0 else 0.0
+    out_of_stock_count = sum(1 for p in products if p.get("in_stock") is False)
+    hidden_count = sum(1 for p in products if p.get("is_visible") is False)
+
+    top_skus = sorted(sku_map.values(), key=lambda x: x["revenue"], reverse=True)[:10]
+    daily_trend = sorted(daily_map.values(), key=lambda x: x["date"])
+
+    return {
+        "period_days": days,
+        "total_orders": total_orders,
+        "valid_orders": valid_orders,
+        "cancelled_orders": cancelled_orders,
+        "pending_upi_orders": pending_upi_orders,
+        "rejected_upi_orders": rejected_upi_orders,
+        "total_revenue": round(total_revenue, 2),
+        "today_revenue": round(today_revenue, 2),
+        "today_orders": today_orders,
+        "aov": aov,
+        "payment_split": {
+            "cod": {"count": cod_count, "revenue": round(cod_revenue, 2)},
+            "upi": {"count": upi_count, "revenue": round(upi_revenue, 2)},
+        },
+        "customers": {
+            "unique": unique_customers,
+            "repeat": repeat_customers,
+        },
+        "catalog": {
+            "total_products": len(products),
+            "out_of_stock": out_of_stock_count,
+            "hidden": hidden_count,
+        },
+        "daily_trend": daily_trend,
+        "top_skus": top_skus,
+    }
+
+
+def get_analytics_summary(days: int = 30) -> dict:
+    """Load orders & products and compute real IST-aware analytics."""
+    orders = get_all_orders()
+    products = get_all_products(include_hidden=True)
+    return compute_analytics_summary(orders, products, days=days)

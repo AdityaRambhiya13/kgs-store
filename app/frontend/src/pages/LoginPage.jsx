@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
 import { motion } from 'framer-motion'
-import Navbar from '../components/Navbar'
 
 export default function LoginPage() {
     const [identifier, setIdentifier] = useState('')
@@ -38,6 +37,7 @@ export default function LoginPage() {
                     animate={{ opacity: 1, y: 0 }}
                     style={{ width: '100%', maxWidth: '400px' }}
                 >
+                    <Link to="/" className="back-link" style={{ display: 'inline-block', marginBottom: 12, textDecoration: 'none' }}>← Back to Shop</Link>
                     <h2 style={{ fontSize: 24, fontWeight: 800, marginBottom: 8, color: 'var(--primary)' }}>Welcome Back</h2>
                     <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 24 }}>
                         Log in to access Ketan General Stores

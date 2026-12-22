@@ -7,11 +7,6 @@ import { getRecommendations, getTrending } from '../api'
 import ProductDetailsModal from './ProductDetailsModal'
 import { getMRP } from '../utils/pricing'
 
-function getRating(id) {
-  const seed = (id * 7 + 13) % 10
-  return (3.8 + seed * 0.12).toFixed(1)
-}
-
 function RecommendationCard({ product, onDetailClick }) {
   const { cartItems, addToCart } = useCart()
   const { isFavorite, toggleFavorite } = useFavorites()
@@ -21,7 +16,6 @@ function RecommendationCard({ product, onDetailClick }) {
   const cartItem = cartItems.find(item => item.id === product.id)
   const qtyInCart = cartItem?.quantity || 0
   const fav = isFavorite(product.id)
-  const rating = getRating(product.id || 1)
 
   return (
     <motion.div
@@ -54,11 +48,6 @@ function RecommendationCard({ product, onDetailClick }) {
 
       <div className="rec-body">
         <p className="rec-name">{product.base_name || product.name}</p>
-        <div className="rec-rating-row">
-          <span className="rec-star">★</span>
-          <span className="rec-rating">{rating}</span>
-          <span className="rec-rating-count">({((product.id * 13 + 7) % 89) + 8})</span>
-        </div>
         <div className="rec-price-row">
           <span className="rec-price">₹{minPrice}</span>
           {mrp > minPrice && <span className="rec-mrp">₹{mrp}</span>}

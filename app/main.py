@@ -34,7 +34,9 @@ import requests
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Request, Depends
 
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, Response
+import csv
+import io
 
 from fastapi.staticfiles import StaticFiles
 
@@ -70,7 +72,7 @@ load_dotenv(env_path)
 
 
 from database import (
-    init_db, get_all_products, create_order,
+    init_db, close_pool, get_all_products, create_order,
     get_all_orders, get_order_by_token, update_order_status, mark_delivered,
     get_orders_by_phone, get_customer, create_or_update_customer, get_all_customers,
     get_customer_by_email, update_customer_cancels,
@@ -81,7 +83,8 @@ from database import (
     get_frequently_bought_together, get_smart_reorder_reminders,
     get_similar_products, get_official_categories, make_category_official,
     rename_category, get_store_status, update_store_status,
-    apply_jarvis_batch, undo_jarvis_log, get_jarvis_logs
+    apply_jarvis_batch, undo_jarvis_log, get_jarvis_logs,
+    log_admin_audit, get_admin_audit_logs, get_analytics_summary
 )
 from jarvis import plan_jarvis_action, detect_language
 
@@ -317,7 +320,16 @@ def get_current_customer(credentials: HTTPAuthorizationCredentials = Depends(sec
 
             raise HTTPException(status_code=403, detail="Not a customer")
 
+        phone = payload.get("phone")
+        if phone and "tv" in payload:
+            cust = get_customer(phone)
+            if not cust or int(cust.get("token_version") or 0) != int(payload.get("tv") or 0):
+                raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+
         return payload
+
+    except HTTPException:
+        raise
 
     except jwt.ExpiredSignatureError:
 
@@ -368,6 +380,7 @@ async def lifespan(app: FastAPI):
     yield
 
     cleanup_task.cancel()
+    close_pool()
 
 
 
@@ -439,7 +452,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(Exception)
 
 async def global_exception_handler(request: Request, exc: Exception):
-
+    logging.exception(f"Unhandled exception on {request.method} {request.url.path}: {exc}")
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
@@ -682,6 +695,7 @@ async def confirm_payment(order_token: str, request: Request, admin_token: dict 
     if plain_otp is None and order.get("delivery_type") == "delivery":
         raise HTTPException(status_code=409, detail="Order could not be confirmed (status changed).")
     logging.info(f"ADMIN_ACTION: Payment confirmed for order {order_token} by admin")
+    await asyncio.to_thread(log_admin_audit, "confirm_payment", "order", order_token, {"total": order.get("total")})
     await manager.broadcast_all({"type": "status_update", "token": order_token, "status": "Ready for Pickup"})
     return {"message": "Payment confirmed. Order moved to Ready for Pickup.", "otp_generated": plain_otp is not None}
 
@@ -705,6 +719,7 @@ async def reject_payment(order_token: str, request: Request, admin: dict = Depen
         raise HTTPException(status_code=500, detail="Failed to update payment status")
     
     logging.warning(f"ADMIN_ACTION: Payment REJECTED for order {order_token} by admin")
+    await asyncio.to_thread(log_admin_audit, "reject_payment", "order", order_token, {"total": order.get("total")})
     await manager.broadcast_all({"type": "payment_rejected", "token": order_token})
     return {"message": "Payment marked as rejected. Customer will be notified."}
 
@@ -991,6 +1006,7 @@ def admin_update_product(product_id: int, body: ProductUpdate, admin: dict = Dep
     
 
     invalidate_products_cache()
+    log_admin_audit("update_product", "product", str(product_id), updates)
 
     print(f"DEBUG: Product {product_id} updated successfully!")
 
@@ -1168,7 +1184,7 @@ def login(body: LoginRequest, request: Request):
 
     if not customer:
 
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=401, detail="Invalid phone number/email or PIN")
 
         
     phone = customer["phone"]
@@ -1199,16 +1215,15 @@ def login(body: LoginRequest, request: Request):
             )
         else:
             failed_login_attempts[phone] = lock_info
-            attempts_left = 5 - lock_info["attempts"]
             raise HTTPException(
                 status_code=401,
-                detail=f"Incorrect PIN. {attempts_left} attempts remaining before account lock."
+                detail="Invalid phone number/email or PIN"
             )
 
     # Clear lockout on success
     failed_login_attempts.pop(phone, None)
 
-    token = create_access_token({"role": "customer", "phone": customer["phone"]}, timedelta(days=7))
+    token = create_access_token({"role": "customer", "phone": customer["phone"], "tv": int(customer.get("token_version") or 0)}, timedelta(days=7))
 
     return {
 
@@ -1247,19 +1262,31 @@ def forgot_pin_verify(body: ForgotPinVerifyRequest, request: Request):
     check_rate_limit(request, limit=5, window=60, scope="forgot-pin-verify")
     customer = get_customer(body.phone)
     if not customer:
-        raise HTTPException(status_code=404, detail="Phone number not registered")
+        raise HTTPException(status_code=401, detail="Invalid phone number or answer")
+    phone = customer["phone"]
+    now = time.time()
+    lock_key = f"sec:{phone}"
+    lock_info = failed_login_attempts.get(lock_key)
+    if lock_info and lock_info["locked_until"] > now:
+        raise HTTPException(status_code=423, detail="Too many failed attempts. Please try again later.")
         
     ans_hash = customer.get("security_answer_hash")
     if not ans_hash:
         raise HTTPException(
             status_code=400, 
-            detail="Security answer is not configured for this account. Please contact store admin to reset your PIN."
+            detail="Security question is not configured for this account. Please contact store admin to reset your PIN."
         )
         
     # Verify the answer (normalized to lowercase and stripped)
     if not verify_pin(body.security_answer, ans_hash):
-        raise HTTPException(status_code=401, detail="Incorrect answer to security question")
+        lock_info = failed_login_attempts.get(lock_key, {"attempts": 0, "locked_until": 0})
+        lock_info["attempts"] += 1
+        if lock_info["attempts"] >= 5:
+            lock_info["locked_until"] = now + 900
+        failed_login_attempts[lock_key] = lock_info
+        raise HTTPException(status_code=401, detail="Invalid phone number or answer")
         
+    failed_login_attempts.pop(lock_key, None)
     reset_token = create_access_token({"role": "reset", "phone": customer["phone"]}, timedelta(minutes=15))
     return {
         "verified": True,
@@ -1274,13 +1301,27 @@ def change_pin(body: ChangePinRequest, request: Request, customer_token: dict = 
     customer = get_customer(phone)
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
+
+    now = time.time()
+    lock_key = f"cpin:{phone}"
+    lock_info = failed_login_attempts.get(lock_key)
+    if lock_info and lock_info["locked_until"] > now:
+        raise HTTPException(status_code=423, detail="Too many failed attempts. Please try again in 15 minutes.")
         
     if not verify_pin(body.old_pin, customer["pin_hash"]):
+        lock_info = failed_login_attempts.get(lock_key, {"attempts": 0, "locked_until": 0})
+        lock_info["attempts"] += 1
+        if lock_info["attempts"] >= 5:
+            lock_info["locked_until"] = now + 900
+        failed_login_attempts[lock_key] = lock_info
         raise HTTPException(status_code=401, detail="Incorrect current PIN")
-        
+
+    failed_login_attempts.pop(lock_key, None)
     new_pin_hash = hash_pin(body.new_pin)
-    create_or_update_customer(phone, pin_hash=new_pin_hash)
-    return {"message": "PIN updated successfully"}
+    create_or_update_customer(phone, pin_hash=new_pin_hash, bump_token_version=True)
+    updated_cust = get_customer(phone)
+    new_token = create_access_token({"role": "customer", "phone": phone, "tv": int((updated_cust or {}).get("token_version") or 0)}, timedelta(days=7))
+    return {"message": "PIN updated successfully", "access_token": new_token}
 
 @app.post("/api/auth/reset-pin")
 def reset_pin(body: ResetPinRequest, request: Request):
@@ -1306,7 +1347,7 @@ def reset_pin(body: ResetPinRequest, request: Request):
 
         new_pin_hash = hash_pin(body.new_pin)
 
-        create_or_update_customer(phone, pin_hash=new_pin_hash)
+        create_or_update_customer(phone, pin_hash=new_pin_hash, bump_token_version=True)
 
         
 
@@ -1636,6 +1677,7 @@ async def api_admin_set_store_status(body: StoreStatusUpdate, admin: dict = Depe
         title=body.title,
         message=body.message
     )
+    await asyncio.to_thread(log_admin_audit, "update_store_status", "store", "shutdown", {"is_shutdown": updated["is_shutdown"], "title": updated["title"]})
     # Broadcast to all active clients (customers and admin)
     await manager.broadcast_all({
         "type": "store_status_changed",
@@ -1644,6 +1686,60 @@ async def api_admin_set_store_status(body: StoreStatusUpdate, admin: dict = Depe
         "message": updated["message"]
     })
     return updated
+
+
+# ── Admin Analytics & Audit Log Endpoints (Wave 4) ───────────
+
+@app.get("/api/admin/analytics/summary")
+def api_admin_analytics_summary(days: int = 30, admin: dict = Depends(get_current_admin)):
+    """Return real IST-aware sales, AOV, payment split, top SKUs, and catalog health metrics."""
+    safe_days = max(1, min(int(days or 30), 365))
+    return get_analytics_summary(days=safe_days)
+
+
+@app.get("/api/admin/analytics/export.csv")
+def api_admin_analytics_export_csv(days: int = 30, admin: dict = Depends(get_current_admin)):
+    """Export orders from the last N days as a downloadable CSV."""
+    safe_days = max(1, min(int(days or 30), 365))
+    ist = timezone(timedelta(hours=5, minutes=30))
+    cutoff = (datetime.now(ist) - timedelta(days=safe_days - 1)).date()
+    orders = get_all_orders()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["token", "timestamp", "status", "payment_method", "payment_status", "delivery_type", "phone_last4", "total"])
+    for o in orders:
+        ts = str(o.get("timestamp") or "")
+        try:
+            d = datetime.strptime(ts[:10], "%Y-%m-%d").date() if len(ts) >= 10 else None
+        except ValueError:
+            d = None
+        if d and d < cutoff:
+            continue
+        phone = str(o.get("phone") or "")
+        phone_last4 = f"****{phone[-4:]}" if len(phone) >= 4 else "****"
+        writer.writerow([
+            o.get("token", ""),
+            ts,
+            o.get("status", ""),
+            o.get("payment_method", "cod"),
+            o.get("payment_status", "pending"),
+            o.get("delivery_type", "pickup"),
+            phone_last4,
+            f"{float(o.get('total') or 0.0):.2f}",
+        ])
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="kgs-orders-{safe_days}d.csv"'},
+    )
+
+
+@app.get("/api/admin/audit-logs")
+def api_admin_audit_logs(limit: int = 50, admin: dict = Depends(get_current_admin)):
+    """Return recent admin audit trail entries."""
+    return {"logs": get_admin_audit_logs(limit=limit)}
 
 
 # ── Jarvis Admin SuperBot Endpoints ──────────────────────────

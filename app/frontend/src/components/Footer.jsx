@@ -28,6 +28,9 @@ export default function Footer() {
                         <h4>🚚 Delivery &amp; Policies</h4>
                         <p>Delivery: Dombivali</p>
                         <Link to="/privacy">Privacy Policy</Link>
+                        <Link to="/terms">Terms &amp; Conditions</Link>
+                        <Link to="/refund-policy">Cancellation &amp; Refunds</Link>
+                        <Link to="/faq">FAQ &amp; Help</Link>
                     </div>
                 </div>
 

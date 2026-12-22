@@ -7,15 +7,23 @@ async function request(method, path, body = null, signal = null, token = null) {
     const defaultToken = localStorage.getItem('kgsToken')
     const activeToken = token || defaultToken
     
-    // Create a timeout controller if no signal is provided
+    // Create a timeout controller (20s for fast feedback) and link any caller signal
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 120000)
+    let timedOut = false
+    const timeoutId = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+    }, 20000)
+    if (signal) {
+        if (signal.aborted) controller.abort()
+        else signal.addEventListener('abort', () => controller.abort(), { once: true })
+    }
     
     const opts = {
         method,
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
-        signal: signal || controller.signal
+        signal: controller.signal
     }
     
     if (activeToken) {
@@ -55,7 +63,10 @@ async function request(method, path, body = null, signal = null, token = null) {
         return res.json()
     } catch (err) {
         clearTimeout(timeoutId)
-        if (err.name === 'AbortError') throw new Error('Request timed out (120s)')
+        if (err.name === 'AbortError') {
+            if (timedOut) throw new Error('Request timed out (20s). Please retry.')
+            throw err
+        }
         throw err
     }
 }
@@ -210,3 +221,26 @@ export const undoJarvisAction = (logId, adminToken) =>
 
 export const getJarvisHistory = (adminToken, limit = 25) =>
     request('GET', `/api/admin/jarvis/history?limit=${limit}&t=${Date.now()}`, null, null, adminToken)
+
+// ── Admin Analytics & Audit Logs (Wave 4/5) ────────────────────
+export const getAdminAnalytics = (days = 30, adminToken) =>
+    request('GET', `/api/admin/analytics/summary?days=${days}&t=${Date.now()}`, null, null, adminToken)
+
+export const getAdminAuditLogs = (adminToken, limit = 50) =>
+    request('GET', `/api/admin/audit-logs?limit=${limit}&t=${Date.now()}`, null, null, adminToken)
+
+export const downloadAdminOrdersCsv = async (days = 30, adminToken) => {
+    const res = await fetch(`${BASE}/api/admin/analytics/export.csv?days=${days}`, {
+        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
+    })
+    if (!res.ok) throw new Error('Failed to export orders CSV')
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `kgs-orders-${days}d.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+}

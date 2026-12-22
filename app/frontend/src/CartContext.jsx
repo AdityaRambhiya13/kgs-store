@@ -1,6 +1,4 @@
 import { createContext, useContext, useState, useEffect } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
-import { useAuth } from './AuthContext'
 
 const CartContext = createContext(null)
 
@@ -19,25 +17,16 @@ export function CartProvider({ children }) {
     const [cart, setCart] = useState(loadCart)
     const [cartOpen, setCartOpen] = useState(false)
     const [lastAddedAt, setLastAddedAt] = useState(0)
-    const navigate = useNavigate()
-    const location = useLocation()
 
     // Persist to localStorage any time cart changes
     useEffect(() => {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(cart))
     }, [cart])
 
-    // Clear cart on logout
-    const { user } = useAuth()
-    useEffect(() => {
-        if (!user) {
-            setCart({})
-        }
-    }, [user])
+    // Allow guest carts in localStorage — login is only required at checkout (/confirm)
 
     const addToCart = (product, delta = 1) => {
-        if (!user) {
-            navigate('/login', { state: { from: location } })
+        if (delta > 0 && product.in_stock === false) {
             return
         }
         setCart(prev => {

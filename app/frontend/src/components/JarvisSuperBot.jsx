@@ -97,8 +97,10 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
         conversationMemory: [], // last 12 turns for context window
     })
 
-    // Selected IDs when a safety-confirm batch is showing
-    const [checkedIds, setCheckedIds] = useState(new Set())
+    // Selected IDs keyed per message id when safety-confirm batches are showing
+    const [checkedIdsByMsg, setCheckedIdsByMsg] = useState({})
+    const [expandedMsgIds, setExpandedMsgIds] = useState(new Set())
+    const getCheckedSet = (msg) => checkedIdsByMsg[msg.id] || new Set((msg.changes || []).map(c => c.product_id))
 
     // 12-second visual validation bar after an auto-applied change
     const [graceRemaining, setGraceRemaining] = useState(0)
@@ -384,7 +386,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                 setOrbState('warning')
                 setGraceRemaining(0)
                 const allIds = new Set((res.changes || []).map(c => c.product_id))
-                setCheckedIds(allIds)
+                setCheckedIdsByMsg(prev => ({ ...prev, [msgId]: allIds }))
                 setSessionCtx(prev => ({
                     ...prev,
                     pendingConfirm: {
@@ -479,9 +481,11 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
         handleSendRef.current = handleSend
     }, [handleSend])
 
-    // Keyboard shortcut: Alt+Space toggles listening
+    // Keyboard shortcut: Alt+Space toggles listening (skip when typing inside form fields)
     useEffect(() => {
         const onKey = (e) => {
+            const tag = e.target?.tagName
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
             if (e.altKey && e.code === 'Space') {
                 e.preventDefault()
                 if (listening) stopListening()
@@ -527,7 +531,8 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
     }
 
     const handleApplySelected = async (msg) => {
-        const selected = (msg.changes || []).filter(c => checkedIds.has(c.product_id))
+        const activeSet = getCheckedSet(msg)
+        const selected = (msg.changes || []).filter(c => activeSet.has(c.product_id))
         if (selected.length === 0) return
         setBusy(true)
         setOrbState('processing')
@@ -596,20 +601,22 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
         }
     }
 
-    const renderDiffRow = (ch, selectable = false) => {
+    const renderDiffRow = (ch, selectable = false, msg = null) => {
         const fields = Object.keys(ch.after || {})
+        const activeSet = msg ? getCheckedSet(msg) : new Set()
         return (
             <div key={ch.product_id} className="jarvis-diff-row">
-                {selectable && (
+                {selectable && msg && (
                     <input
                         type="checkbox"
-                        checked={checkedIds.has(ch.product_id)}
+                        checked={activeSet.has(ch.product_id)}
                         onChange={() => {
-                            setCheckedIds(prev => {
-                                const next = new Set(prev)
+                            setCheckedIdsByMsg(prev => {
+                                const current = prev[msg.id] || new Set((msg.changes || []).map(c => c.product_id))
+                                const next = new Set(current)
                                 if (next.has(ch.product_id)) next.delete(ch.product_id)
                                 else next.add(ch.product_id)
-                                return next
+                                return { ...prev, [msg.id]: next }
                             })
                         }}
                         style={{ accentColor: '#f59e0b', cursor: 'pointer' }}
@@ -803,11 +810,20 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                             {msg.status === 'applied' && msg.changes?.length > 0 && (
                                                 <>
                                                     <div className="jarvis-diff-list">
-                                                        {msg.changes.slice(0, 8).map(c => renderDiffRow(c, false))}
+                                                        {(expandedMsgIds.has(msg.id) ? msg.changes : msg.changes.slice(0, 8)).map(c => renderDiffRow(c, false, msg))}
                                                         {msg.changes.length > 8 && (
-                                                            <div style={{ fontSize: 11, color: '#94a3b8', textAlign: 'center' }}>
-                                                                +{msg.changes.length - 8} more updated
-                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setExpandedMsgIds(prev => {
+                                                                    const next = new Set(prev)
+                                                                    if (next.has(msg.id)) next.delete(msg.id)
+                                                                    else next.add(msg.id)
+                                                                    return next
+                                                                })}
+                                                                style={{ fontSize: 11, color: '#93c5fd', textAlign: 'center', background: 'none', border: 'none', cursor: 'pointer', padding: '4px 0', width: '100%' }}
+                                                            >
+                                                                {expandedMsgIds.has(msg.id) ? 'Show less' : `Show all ${msg.changes.length} updated items`}
+                                                            </button>
                                                         )}
                                                     </div>
                                                     {msg.logId && graceLogIdRef.current === msg.logId && graceRemaining > 0 && (
@@ -856,20 +872,29 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                             {msg.status === 'needs_confirm' && msg.changes?.length > 0 && (
                                                 <>
                                                     <div className="jarvis-diff-list">
-                                                        {msg.changes.slice(0, 15).map(c => renderDiffRow(c, true))}
+                                                        {(expandedMsgIds.has(msg.id) ? msg.changes : msg.changes.slice(0, 15)).map(c => renderDiffRow(c, true, msg))}
                                                         {msg.changes.length > 15 && (
-                                                            <div style={{ fontSize: 11, color: '#fcd34d', textAlign: 'center' }}>
-                                                                +{msg.changes.length - 15} more items in this batch
-                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setExpandedMsgIds(prev => {
+                                                                    const next = new Set(prev)
+                                                                    if (next.has(msg.id)) next.delete(msg.id)
+                                                                    else next.add(msg.id)
+                                                                    return next
+                                                                })}
+                                                                style={{ fontSize: 11, color: '#fcd34d', textAlign: 'center', background: 'none', border: 'none', cursor: 'pointer', padding: '4px 0', width: '100%' }}
+                                                            >
+                                                                {expandedMsgIds.has(msg.id) ? 'Show less' : `Show all ${msg.changes.length} items in this batch`}
+                                                            </button>
                                                         )}
                                                     </div>
                                                     <div className="jarvis-action-row">
                                                         <button
                                                             className="jarvis-btn warn"
-                                                            disabled={busy || checkedIds.size === 0}
+                                                            disabled={busy || getCheckedSet(msg).size === 0}
                                                             onClick={() => handleApplySelected(msg)}
                                                         >
-                                                            ✓ Apply ({checkedIds.size})
+                                                            ✓ Apply ({getCheckedSet(msg).size})
                                                         </button>
                                                         <button
                                                             className="jarvis-btn ghost"

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getOrderHistory, cancelOrder } from '../api'
 import { motion, AnimatePresence } from 'framer-motion'
+import { useCart } from '../CartContext'
 import { useAuth } from '../AuthContext'
 
 export default function OrderHistoryPage() {
@@ -54,8 +55,32 @@ export default function OrderHistoryPage() {
             .finally(() => setLoading(false))
     }
 
+    const { addToCart } = useCart()
+    const handleReorder = (e, order) => {
+        e.stopPropagation()
+        try {
+            const parsed = JSON.parse(order.items_json || '[]')
+            if (!Array.isArray(parsed) || !parsed.length) return
+            parsed.forEach(it => {
+                addToCart({
+                    id: it.product_id || it.id,
+                    name: it.name,
+                    price: Number(it.price || 0),
+                    mrp: Number(it.mrp || it.price || 0),
+                    unit: it.unit || 'pc',
+                    image_url: it.image_url || '',
+                    in_stock: true,
+                }, Number(it.quantity || 1))
+            })
+            navigate('/confirm')
+        } catch {
+            setCancelMsg('Could not reorder items from this order.')
+        }
+    }
+
     const handleCancel = async (e, token) => {
         e.stopPropagation() // prevent navigating
+        if (!window.confirm('Are you sure you want to cancel this order?')) return
         setCancelLoading(token)
         try {
             const res = await cancelOrder(token)
@@ -67,8 +92,8 @@ export default function OrderHistoryPage() {
         }
     }
 
-    const statusColor = s => s === 'Delivered' ? '#10B981' : s === 'Ready for Pickup' ? '#F59E0B' : 'var(--primary)'
-    const statusEmoji = s => s === 'Delivered' ? '✅' : s === 'Ready for Pickup' ? '🟡' : '⏳'
+    const statusColor = s => s === 'Delivered' ? '#10B981' : s === 'Ready for Pickup' ? '#F59E0B' : s === 'Cancelled' ? '#EF4444' : 'var(--primary)'
+    const statusEmoji = s => s === 'Delivered' ? '✅' : s === 'Ready for Pickup' ? '🟡' : s === 'Cancelled' ? '❌' : '⏳'
 
     return (
         <div>
@@ -160,7 +185,14 @@ export default function OrderHistoryPage() {
                                                     </div>
                                                 )}
                                                 {order.status === 'Delivered' && (
-                                                    <div style={{ marginTop: 12, textAlign: 'right' }}>
+                                                    <div style={{ marginTop: 12, display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                                                        <button
+                                                            className="btn btn-ghost"
+                                                            style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #cbd5e1' }}
+                                                            onClick={(e) => handleReorder(e, order)}
+                                                        >
+                                                            🔁 Reorder
+                                                        </button>
                                                         <button
                                                             className="btn btn-primary"
                                                             style={{ fontSize: 12, padding: '6px 12px', background: '#10B981', boxShadow: 'none' }}

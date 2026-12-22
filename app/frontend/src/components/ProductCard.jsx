@@ -80,55 +80,7 @@ export function cleanProductDetails(product) {
 }
 
 
-// Seeded pseudo-random rating based on product id
-function getRating(id) {
-  const seed = (id * 7 + 13) % 10
-  return (3.8 + seed * 0.12).toFixed(1)
-}
-
-// Pseudo-random review count
-function getReviewCount(id) {
-  return ((id * 13 + 7) % 89) + 8
-}
-
-// 5-star visual component
-function StarRating({ rating }) {
-  const numRating = parseFloat(rating)
-  return (
-    <span className="pc-star-visual" aria-label={`${rating} stars`}>
-      {[1, 2, 3, 4, 5].map(star => {
-        const filled = numRating >= star
-        const half = !filled && numRating >= star - 0.5
-        return (
-          <svg
-            key={star}
-            width="11"
-            height="11"
-            viewBox="0 0 24 24"
-            style={{ display: 'inline', verticalAlign: 'middle' }}
-          >
-            <defs>
-              <linearGradient id={`half-${star}-${Math.round(numRating * 10)}`}>
-                <stop offset="50%" stopColor="#FBBF24" />
-                <stop offset="50%" stopColor="#D1D5DB" />
-              </linearGradient>
-            </defs>
-            <polygon
-              points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"
-              fill={
-                filled
-                  ? '#FBBF24'
-                  : half
-                  ? `url(#half-${star}-${Math.round(numRating * 10)})`
-                  : '#D1D5DB'
-              }
-            />
-          </svg>
-        )
-      })}
-    </span>
-  )
-}
+// Pseudo-random ratings removed — only real verified customer ratings should ever be displayed.
 
 export default function ProductCard({ product, onDetailClick, onVariantClick }) {
   const { cartItems, addToCart, removeFromCart } = useCart()
@@ -141,8 +93,6 @@ export default function ProductCard({ product, onDetailClick, onVariantClick }) 
   const cartItem = variantCount === 1 ? cartItems.find(item => item.id === variants[0].id) : null
   const qtyInCart = cartItem ? cartItem.quantity : 0
 
-  const rating = getRating(product.id || 1)
-  const reviewCount = getReviewCount(product.id || 1)
   const mrp = getMRP(product.price, product.id || 1, product.mrp)
   const discount = getDiscount(product.price, mrp)
   const fav = isFavorite(product.id)
@@ -233,12 +183,7 @@ export default function ProductCard({ product, onDetailClick, onVariantClick }) 
         <p className="pc-name" title={cleanName}>{cleanName}</p>
         <p className="pc-pack-size">{cleanSubtitle}</p>
 
-        {/* Rating — 5-star visual component with review count */}
-        <div className="pc-rating-row">
-          <StarRating rating={rating} />
-          <span className="pc-rating-val">{rating}</span>
-          <span className="pc-rating-reviews">({reviewCount})</span>
-        </div>
+        {/* Real ratings only — hidden until verified customer reviews exist */}
 
         <div className="pc-footer-row">
           <div className="pc-price-block">
@@ -257,7 +202,7 @@ export default function ProductCard({ product, onDetailClick, onVariantClick }) 
                   exit={{ opacity: 0, scale: 0.8 }}
                   transition={{ duration: 0.18 }}
                 >
-                  <button className="pc-step-btn" onClick={handleMinusClick}>−</button>
+                  <button className="pc-step-btn" aria-label={`Decrease quantity of ${cleanName}`} onClick={handleMinusClick}>−</button>
                   <span className="pc-step-count">{qtyInCart}</span>
                   <button className="pc-step-btn" onClick={handleAddClick}>+</button>
                 </motion.div>

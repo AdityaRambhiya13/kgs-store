@@ -7,44 +7,52 @@ import { getSimilarProducts } from '../api'
 import { cleanProductDetails } from './ProductCard'
 
 
-// Helper to generate AI-style metadata if missing
+// Show ONLY real database-backed metadata — never invent shelf life or storage claims
 function getAiMetadata(product) {
-  const name = product.base_name || product.name
-  const category = product.category?.toLowerCase() || ''
-  
-  let highlights = [
+  const highlights = [
     { label: 'Pack Size', value: product.unit || '1 unit' },
-    { label: 'Shelf Life', value: '6 - 12 Months' },
-    { label: 'Storage', value: 'Store in a cool & dry place' }
+    { label: 'Category', value: product.category || 'Grocery' },
   ]
-
-  let description = [
-    `${name} is carefully sourced to ensure premium quality and freshness.`,
-    `Undergoes multi-stage quality checks before reaching your doorstep.`,
-    `Perfectly packaged to retain aroma and nutritional value.`
-  ]
-
-  if (category.includes('grain') || category.includes('rice') || category.includes('staple')) {
-    highlights.unshift({ label: 'Health Benefits', value: 'High in fiber, supports healthy digestion and sustained energy.' })
-    description.push('A staple for every kitchen, ideal for daily nutritious meals.')
-  } else if (category.includes('dairy') || category.includes('milk') || category.includes('egg')) {
-    highlights.splice(1, 1, { label: 'Freshness', value: 'Delivered fresh within 24 hours of sourcing.' })
-    highlights.push({ label: 'Veg/Non-Veg', value: category.includes('egg') ? 'Non-Vegetarian' : 'Vegetarian' })
-    description.push('Keep refrigerated to maintain its natural taste and nutrients.')
-  } else if (category.includes('snack') || category.includes('munch')) {
-    highlights.unshift({ label: 'Taste Profile', value: 'Crispy, crunchy and bursting with authentic flavors.' })
-    description.push('The perfect companion for your tea-time or mid-day cravings.')
-  } else {
-    highlights.unshift({ label: 'Quality', value: 'Handpicked selection of the finest grade ingredients.' })
+  if (product.sub_category) {
+    highlights.push({ label: 'Type', value: product.sub_category })
   }
+  highlights.push({
+    label: 'Availability',
+    value: product.in_stock === false ? 'Out of Stock' : 'In Stock',
+  })
+
+  const rawDesc = String(product.description || '').trim()
+  const description = rawDesc
+    ? [rawDesc]
+    : ['Check product packaging for exact manufacturer ingredients, expiry, and storage instructions.']
 
   return { highlights, description }
 }
 
-// Helper to calculate price per weight/unit
+// Compute normalized unit price (e.g. ₹12 / 100g or ₹66 / 1L) when pack size is numeric
 function getPricePerUnit(price, unit) {
   if (!unit || !price) return null
-  return `₹${price} / ${unit}`
+  const numPrice = Number(price)
+  const m = String(unit).trim().match(/^(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|ml|l|ltr|pc|pcs)$/i)
+  if (!m) return `₹${numPrice} / ${unit}`
+  const qty = parseFloat(m[1])
+  const u = m[2].toLowerCase()
+  if (!qty || qty <= 0) return `₹${numPrice} / ${unit}`
+  if (u === 'g' || u === 'gm' || u === 'gms') {
+    const per100 = (numPrice / qty) * 100
+    return `₹${per100.toFixed(per100 < 10 ? 2 : 1)} / 100g`
+  }
+  if (u === 'kg') {
+    return `₹${(numPrice / qty).toFixed(1)} / kg`
+  }
+  if (u === 'ml') {
+    const per100 = (numPrice / qty) * 100
+    return `₹${per100.toFixed(per100 < 10 ? 2 : 1)} / 100ml`
+  }
+  if (u === 'l' || u === 'ltr') {
+    return `₹${(numPrice / qty).toFixed(1)} / L`
+  }
+  return `₹${(numPrice / qty).toFixed(1)} / pc`
 }
 
 const PLACEHOLDER_IMAGE = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjIwMCIgaGVpZ2h0PSIyMDAiIGZpbGw9IiNmM2Y0ZjYiLz48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZm9udC1mYW1pbHk9IkFyaWFsIiBmb250LXNpemU9IjgwIiBmaWxsPSIjOWNhM2FmIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0ibWlkZGxlIj4/PC90ZXh0Pjwvc3ZnPg==';
@@ -93,6 +101,20 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
       })
   }, [currentProduct])
 
+  // Close on Escape and lock background body scroll while dialog is open
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [onClose])
+
   if (!currentProduct) return null
 
   // For metadata, use the active variant
@@ -101,7 +123,7 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
   const getQty = (id) => cart[id]?.quantity || 0
 
   return (
-    <div className="pdm-wrapper">
+    <div className="pdm-wrapper" role="dialog" aria-modal="true" aria-label={cleanProductDetails(activeVariant).title || 'Product details'}>
       <motion.div
         className="pdm-backdrop"
         initial={{ opacity: 0 }}
@@ -117,7 +139,7 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
         transition={{ type: 'spring', damping: 25, stiffness: 200 }}
       >
         <div className="pdm-header">
-          <button className="pdm-close" onClick={onClose}>✕</button>
+          <button className="pdm-close" onClick={onClose} aria-label="Close product details">✕</button>
           <motion.button
             className={`pdm-fav-btn ${isFavorite(currentProduct.id) ? 'active' : ''}`}
             onClick={() => toggleFavorite(currentProduct)}
@@ -173,9 +195,9 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
                   <div className="pdm-add-action">
                     {getQty(activeVariant.id) > 0 ? (
                       <div className="pc-stepper">
-                        <button className="pc-step-btn" onClick={() => addToCart(activeVariant, -1)}>−</button>
+                        <button className="pc-step-btn" aria-label="Decrease quantity" onClick={() => addToCart(activeVariant, -1)}>−</button>
                         <span className="pc-step-count">{getQty(activeVariant.id)}</span>
-                        <button className="pc-step-btn" onClick={() => addToCart(activeVariant, 1)}>+</button>
+                        <button className="pc-step-btn" aria-label="Increase quantity" onClick={() => addToCart(activeVariant, 1)}>+</button>
                       </div>
                     ) : (
                       <button 
@@ -232,9 +254,9 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
                       <div className="pdm-vr-action" onClick={e => e.stopPropagation()}>
                         {qty > 0 ? (
                           <div className="pc-stepper small">
-                            <button className="pc-step-btn" onClick={() => addToCart(variant, -1)}>−</button>
+                            <button className="pc-step-btn" aria-label={`Decrease quantity of ${variant.unit || variant.name}`} onClick={() => addToCart(variant, -1)}>−</button>
                             <span className="pc-step-count">{qty}</span>
-                            <button className="pc-step-btn" onClick={() => addToCart(variant, 1)}>+</button>
+                            <button className="pc-step-btn" aria-label={`Increase quantity of ${variant.unit || variant.name}`} onClick={() => addToCart(variant, 1)}>+</button>
                           </div>
                         ) : (
                           <button 

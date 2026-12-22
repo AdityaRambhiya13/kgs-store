@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import ProductRenamer from './ProductRenamer'
 import ShutdownPage from './ShutdownPage'
 import JarvisSuperBot from '../components/JarvisSuperBot'
+import AnalyticsTab from '../components/AnalyticsTab'
 
 const unescapeHTML = (str) => {
   if (!str) return ''
@@ -775,9 +776,24 @@ export default function AdminPage() {
         )
     }
 
-    const processing = orders.filter(o => o.status === 'Processing')
-    const ready = orders.filter(o => o.status === 'Ready for Pickup')
-    const revenue = orders.reduce((sum, o) => sum + (o.total || 0), 0)
+    const [orderSearch, setOrderSearch] = useState('')
+    const qOrder = orderSearch.trim().toLowerCase()
+    const visibleOrders = qOrder
+        ? orders.filter(o =>
+            String(o.token || '').toLowerCase().includes(qOrder) ||
+            String(o.phone || '').toLowerCase().includes(qOrder) ||
+            String(o.status || '').toLowerCase().includes(qOrder) ||
+            String(o.payment_method || '').toLowerCase().includes(qOrder)
+          )
+        : orders
+
+    const processing = visibleOrders.filter(o => o.status === 'Processing' && !(o.payment_method === 'upi' && o.payment_status === 'rejected'))
+    const ready = visibleOrders.filter(o => o.status === 'Ready for Pickup')
+    const deliveredOrders = visibleOrders.filter(o => o.status === 'Delivered')
+    const cancelledOrders = visibleOrders.filter(o => o.status === 'Cancelled' || (o.payment_method === 'upi' && o.payment_status === 'rejected'))
+    const revenue = orders
+        .filter(o => o.status !== 'Cancelled' && !(o.payment_method === 'upi' && o.payment_status !== 'paid'))
+        .reduce((sum, o) => sum + (o.total || 0), 0)
 
     const filteredProducts = products.filter(p => {
         if (activeTab === 'new_products' && !p.is_newly_launched) return false;
@@ -927,7 +943,7 @@ export default function AdminPage() {
                     <p>Store Management System</p>
                 </div>
                 <div className="admin-nav-tabs">
-                    {['orders', 'products', 'ordering', 'new_products', 'visibility', 'inventory', 'renamer', 'customers', 'shutdown'].map(tab => (
+                    {['orders', 'analytics', 'products', 'ordering', 'new_products', 'visibility', 'inventory', 'renamer', 'customers', 'shutdown'].map(tab => (
                         <button
                             key={tab}
                             className={`nav-tab ${activeTab === tab ? 'active' : ''} ${tab === 'shutdown' && storeStatus?.is_shutdown ? 'nav-tab-shutdown-active' : ''}`}
@@ -938,6 +954,7 @@ export default function AdminPage() {
                              tab === 'inventory' ? 'Stock' :
                              tab === 'new_products' ? 'Newly Launched' :
                              tab === 'renamer' ? 'Product Names' :
+                             tab === 'analytics' ? '📊 Analytics' :
                              tab === 'shutdown' ? (storeStatus?.is_shutdown ? '🛑 Shut Down' : '⚡ Shut Down') :
                              tab.charAt(0).toUpperCase() + tab.slice(1)}
                         </button>
@@ -952,13 +969,29 @@ export default function AdminPage() {
                         <div className="admin-stats-grid">
                             <StatCard icon="📦" label="Total Orders" value={orders.length} color="var(--primary)" />
                             <StatCard icon="⏳" label="Processing" value={processing.length} color="var(--accent)" />
-                            <StatCard icon="✅" label="Revenue" value={`₹${revenue.toFixed(0)}`} color="var(--secondary)" />
+                            <StatCard icon="✅" label="Verified Revenue" value={`₹${revenue.toFixed(0)}`} color="var(--secondary)" />
+                        </div>
+
+                        <div style={{ marginBottom: 14, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <input
+                                type="search"
+                                className="input"
+                                placeholder="Filter orders by token, phone, status, or COD/UPI..."
+                                value={orderSearch}
+                                onChange={e => setOrderSearch(e.target.value)}
+                                style={{ maxWidth: 380, width: '100%' }}
+                                aria-label="Filter orders"
+                            />
+                            {orderSearch && (
+                                <button type="button" className="btn btn-ghost" style={{ fontSize: 12 }} onClick={() => setOrderSearch('')}>Clear</button>
+                            )}
                         </div>
 
                         <div className="admin-lanes">
                             <OrderLane title="⏳ Processing" orders={processing} onAction={handleStatusAction} onExpand={toggleExpand} expanded={expanded} togglingToken={togglingToken} cardError={cardError} adminToken={adminToken} setOrders={setOrders} />
                             <OrderLane title="🟡 Ready for Pickup" orders={ready} onAction={handleStatusAction} onExpand={toggleExpand} expanded={expanded} togglingToken={togglingToken} cardError={cardError} adminToken={adminToken} setOrders={setOrders} />
-                            <OrderLane title="✅ Delivered" orders={orders.filter(o => o.status === 'Delivered')} onAction={handleStatusAction} onExpand={toggleExpand} expanded={expanded} togglingToken={togglingToken} cardError={cardError} adminToken={adminToken} setOrders={setOrders} />
+                            <OrderLane title="✅ Delivered" orders={deliveredOrders} onAction={handleStatusAction} onExpand={toggleExpand} expanded={expanded} togglingToken={togglingToken} cardError={cardError} adminToken={adminToken} setOrders={setOrders} />
+                            <OrderLane title="❌ Cancelled / Rejected" orders={cancelledOrders} onAction={handleStatusAction} onExpand={toggleExpand} expanded={expanded} togglingToken={togglingToken} cardError={cardError} adminToken={adminToken} setOrders={setOrders} />
                         </div>
                     </>
                 )}
@@ -1458,6 +1491,10 @@ export default function AdminPage() {
                             </div>
                         </div>
                     </div>
+                )}
+
+                {activeTab === 'analytics' && (
+                    <AnalyticsTab adminToken={adminToken} />
                 )}
 
                 {activeTab === 'renamer' && (

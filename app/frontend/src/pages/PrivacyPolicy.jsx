@@ -1,93 +1,95 @@
-import React from 'react';
-import { motion } from 'framer-motion';
+import { Link, useNavigate } from 'react-router-dom'
+import { motion } from 'framer-motion'
 
-const PrivacyPolicy = () => {
+export default function PrivacyPolicy() {
+  const navigate = useNavigate()
+
   return (
-    <div className="privacy-container" style={{
-      background: '#0b0f1a',
-      color: '#cbd5e1',
-      minHeight: '100vh',
-      padding: '40px 20px',
-      fontFamily: "'Inter', sans-serif",
-      lineHeight: '1.6'
-    }}>
+    <div style={{ background: 'var(--bg, #f2f4f6)', color: 'var(--text, #1c1c1c)', minHeight: '100vh', padding: '28px 16px 64px' }}>
       <motion.div
-        initial={{ opacity: 0, y: 20 }}
+        initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         style={{
-          maxWidth: '800px',
+          maxWidth: 820,
           margin: '0 auto',
-          background: 'rgba(30, 41, 59, 0.5)',
-          padding: '40px',
-          borderRadius: '24px',
-          border: '1px solid rgba(255,255,255,0.1)',
-          backdropFilter: 'blur(10px)'
+          background: '#ffffff',
+          borderRadius: 20,
+          padding: '28px 24px',
+          boxShadow: '0 8px 32px rgba(0,0,0,0.06)',
+          border: '1px solid rgba(0,0,0,0.06)',
+          lineHeight: 1.65,
         }}
       >
-        <h1 style={{ color: 'white', marginBottom: '24px', fontSize: '2.5rem' }}>Privacy Policy</h1>
-        <p style={{ marginBottom: '20px' }}>Last Updated: May 6, 2026</p>
-
-        <section style={{ marginBottom: '32px' }}>
-          <h2 style={{ color: '#60a5fa', marginBottom: '12px' }}>1. Data We Collect</h2>
-          <p>We collect only the information necessary to fulfill your orders:</p>
-          <ul style={{ paddingLeft: '20px', marginTop: '10px' }}>
-            <li>Name and Phone Number (for account identification)</li>
-            <li>Delivery Address (if you choose home delivery)</li>
-            <li>Order History (to provide customer support)</li>
-          </ul>
-        </section>
-
-        <section style={{ marginBottom: '32px' }}>
-          <h2 style={{ color: '#60a5fa', marginBottom: '12px' }}>2. How We Use Your Data</h2>
-          <p>Your data is used exclusively for:</p>
-          <ul style={{ paddingLeft: '20px', marginTop: '10px' }}>
-            <li>Processing and delivering your grain orders.</li>
-            <li>Notifying you of order status updates.</li>
-            <li>Security verification via 4-digit PIN.</li>
-          </ul>
-        </section>
-
-        <section style={{ marginBottom: '32px' }}>
-          <h2 style={{ color: '#60a5fa', marginBottom: '12px' }}>3. Data Security</h2>
-          <p>We implement industry-standard security measures, including:</p>
-          <ul style={{ paddingLeft: '20px', marginTop: '10px' }}>
-            <li><strong>Encryption:</strong> All data transmitted is encrypted via SSL/TLS.</li>
-            <li><strong>Password Protection:</strong> Your PIN is stored using one-way cryptographic hashing (Bcrypt).</li>
-            <li><strong>Access Control:</strong> Only authorized store personnel can view your delivery details.</li>
-          </ul>
-        </section>
-
-        <section style={{ marginBottom: '32px' }}>
-          <h2 style={{ color: '#60a5fa', marginBottom: '12px' }}>4. Your Rights</h2>
-          <p>Under the IT Act (India), you have the right to:</p>
-          <ul style={{ paddingLeft: '20px', marginTop: '10px' }}>
-            <li>Access the personal data we hold about you.</li>
-            <li>Request correction of any inaccurate data.</li>
-            <li>Request deletion of your account and related data.</li>
-          </ul>
-        </section>
-
-        <footer style={{ marginTop: '40px', paddingTop: '20px', borderTop: '1px solid rgba(255,255,255,0.1)', textAlign: 'center' }}>
-          <p>If you have any questions, please contact Ketan Grain Store directly in-store.</p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
           <button
-            onClick={() => window.history.back()}
-            style={{
-              marginTop: '20px',
-              padding: '10px 24px',
-              borderRadius: '12px',
-              background: '#3b82f6',
-              color: 'white',
-              border: 'none',
-              fontWeight: 'bold',
-              cursor: 'pointer'
-            }}
+            onClick={() => navigate(-1)}
+            className="btn btn-ghost"
+            style={{ padding: '8px 14px', fontSize: 13, fontWeight: 600 }}
           >
-            Go Back
+            ← Back
           </button>
-        </footer>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Link to="/terms" style={{ padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 700, textDecoration: 'none', background: '#f1f5f9', color: '#475569' }}>Terms</Link>
+            <Link to="/refund-policy" style={{ padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 700, textDecoration: 'none', background: '#f1f5f9', color: '#475569' }}>Refunds</Link>
+            <Link to="/faq" style={{ padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 700, textDecoration: 'none', background: '#f1f5f9', color: '#475569' }}>FAQ</Link>
+          </div>
+        </div>
+
+        <h1 style={{ fontSize: '1.85rem', fontWeight: 800, color: '#0f172a', marginBottom: 6 }}>Privacy Policy</h1>
+        <p style={{ fontSize: 13, color: '#64748b', marginBottom: 24 }}>Last Updated: December 2026 · Ketan General Stores</p>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20, fontSize: 14.5, color: '#334155' }}>
+          <section>
+            <h2 style={{ fontSize: 17, fontWeight: 700, color: '#1d4ed8', marginBottom: 6 }}>1. Data We Collect</h2>
+            <p>We collect only the information needed to fulfill and support your orders:</p>
+            <ul style={{ paddingLeft: 20, marginTop: 8 }}>
+              <li>Name, mobile phone number, and optional email (account identification &amp; order updates).</li>
+              <li>Delivery address (when you choose home delivery).</li>
+              <li>Order history, favorites, and delivery preferences.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 style={{ fontSize: 17, fontWeight: 700, color: '#1d4ed8', marginBottom: 6 }}>2. How We Use Your Data</h2>
+            <ul style={{ paddingLeft: 20, marginTop: 8 }}>
+              <li>Preparing, delivering, and verifying your grocery orders (including 4-digit Delivery PIN).</li>
+              <li>Handling support requests, cancellations, and UPI payment reconciliation.</li>
+              <li>Securing your account with hashed 4-digit PIN authentication.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 style={{ fontSize: 17, fontWeight: 700, color: '#1d4ed8', marginBottom: 6 }}>3. Infrastructure &amp; Third-Party Processors</h2>
+            <p>To run this online store reliably, minimal operational data may be processed by our hosting and infrastructure providers under encrypted HTTPS connections:</p>
+            <ul style={{ paddingLeft: 20, marginTop: 8 }}>
+              <li><strong>Supabase (PostgreSQL &amp; Storage):</strong> Stores product catalog, accounts, and orders.</li>
+              <li><strong>Railway &amp; Vercel:</strong> Host our API server and web storefront.</li>
+              <li><strong>Firebase / Email Delivery (optional):</strong> Used only when you opt in to notifications or PIN reset emails.</li>
+            </ul>
+            <p style={{ marginTop: 8 }}>We never sell or rent your personal phone number or address to advertisers or data brokers.</p>
+          </section>
+
+          <section>
+            <h2 style={{ fontSize: 17, fontWeight: 700, color: '#1d4ed8', marginBottom: 6 }}>4. Security Measures</h2>
+            <ul style={{ paddingLeft: 20, marginTop: 8 }}>
+              <li><strong>Transport Encryption:</strong> All traffic uses HTTPS/TLS.</li>
+              <li><strong>PIN Protection:</strong> Account PINs are stored using one-way bcrypt cryptographic hashing.</li>
+              <li><strong>Access Control:</strong> Admin dashboards and customer order lists require authenticated sessions.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 style={{ fontSize: 17, fontWeight: 700, color: '#1d4ed8', marginBottom: 6 }}>5. Your Rights &amp; Grievance Contact</h2>
+            <p>Under applicable Indian data protection law (IT Act &amp; DPDP Act principles), you may request access to, correction of, or deletion of your personal account data at any time.</p>
+            <p style={{ marginTop: 8 }}>
+              <strong>Store &amp; Grievance Contact:</strong> Store Manager, Ketan General Stores, G3, G4, Vasant Chamber, Gupte Road, Dombivali (West) — 421202 · Phone:{' '}
+              <a href="tel:+919987502271" style={{ color: '#2563eb', fontWeight: 700, textDecoration: 'none' }}>+91 99875 02271</a>
+              {' '}·{' '}
+              <a href="https://wa.me/919987502271" target="_blank" rel="noopener noreferrer" style={{ color: '#16a34a', fontWeight: 700, textDecoration: 'none' }}>WhatsApp Support</a>.
+            </p>
+          </section>
+        </div>
       </motion.div>
     </div>
-  );
-};
-
-export default PrivacyPolicy;
+  )
+}

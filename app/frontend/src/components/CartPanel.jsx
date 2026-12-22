@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useCart } from '../CartContext'
-import { motion } from 'framer-motion'
+import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { getMRP } from '../utils/pricing'
 import { getFrequentlyBoughtTogether } from '../api'
@@ -15,27 +15,50 @@ export default function CartPanel() {
   const [fbtProducts, setFbtProducts] = useState([])
   const [fbtLoading, setFbtLoading] = useState(false)
 
+  // Stable sorted ID key so quantity +/- taps don't re-spam FBT endpoint
+  const cartIdsKey = useMemo(
+    () => cartItems.map(item => item.id).sort((a, b) => a - b).join(','),
+    [cartItems]
+  )
+
   useEffect(() => {
-    if (cartItems.length === 0) {
-      setFbtProducts([])
+    if (!cartOpen || !cartIdsKey) {
+      if (!cartIdsKey) setFbtProducts([])
       return
     }
-    
+    const controller = new AbortController()
+    const productIds = cartIdsKey.split(',').map(Number)
     setFbtLoading(true)
-    const productIds = cartItems.map(item => item.id)
     getFrequentlyBoughtTogether(productIds)
       .then(data => {
-        // Filter out items that are already in the cart to avoid suggesting what's already there
+        if (controller.signal.aborted) return
         const cartIds = new Set(productIds)
-        const suggestions = (data || []).filter(p => !cartIds.has(p.id))
+        const suggestions = (data || []).filter(p => !cartIds.has(p.id) && p.in_stock !== false)
         setFbtProducts(suggestions)
         setFbtLoading(false)
       })
       .catch(err => {
+        if (controller.signal.aborted) return
         console.error('Failed to fetch FBT recommendations:', err)
         setFbtLoading(false)
       })
-  }, [cartItems])
+    return () => controller.abort()
+  }, [cartOpen, cartIdsKey])
+
+  // Escape key close & background scroll lock for accessibility
+  useEffect(() => {
+    if (!cartOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setCartOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [cartOpen, setCartOpen])
 
   const goCheckout = () => {
     setCartOpen(false)
@@ -52,7 +75,7 @@ export default function CartPanel() {
   const deliveryProgress = Math.min(100, (cartTotal / FREE_DELIVERY_THRESHOLD) * 100)
 
   return (
-    <>
+    <AnimatePresence>
       {/* Backdrop */}
       {cartOpen && (
         <motion.div
@@ -61,8 +84,9 @@ export default function CartPanel() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.3, ease: 'easeInOut' }}
+          transition={{ duration: 0.25, ease: 'easeInOut' }}
           onClick={() => setCartOpen(false)}
+          aria-hidden="true"
         />
       )}
 
@@ -71,17 +95,20 @@ export default function CartPanel() {
         <motion.div
           key="panel"
           className="cart-panel"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Shopping cart"
           initial={{ x: '100%' }}
           animate={{ x: 0 }}
           exit={{ x: '100%' }}
-          transition={{ type: 'tween', ease: [0.22, 1, 0.36, 1], duration: 0.35 }}
+          transition={{ type: 'tween', ease: [0.22, 1, 0.36, 1], duration: 0.3 }}
         >
           {/* Header */}
           <div className="cart-header">
             <div>
               <h2 className="cart-title">🛒 My Cart</h2>
             </div>
-            <button className="cart-close" onClick={() => setCartOpen(false)}>✕</button>
+            <button className="cart-close" aria-label="Close cart" onClick={() => setCartOpen(false)}>✕</button>
           </div>
 
           {/* Free delivery upsell bar */}
@@ -224,6 +251,6 @@ export default function CartPanel() {
           )}
         </motion.div>
       )}
-    </>
+    </AnimatePresence>
   )
 }

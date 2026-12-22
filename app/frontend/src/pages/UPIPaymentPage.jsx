@@ -26,7 +26,10 @@ export default function UPIPaymentPage() {
     const [step, setStep] = useState('pay')   // 'pay' | 'confirmed'
     const [orderData, setOrderData] = useState(null)
     const [timeLeft, setTimeLeft] = useState(900) // 15 min QR expiry
+    const [copied, setCopied] = useState(false)
     const timerRef = useRef(null)
+    const UPI_VPA = import.meta.env.VITE_UPI_ID || 'paytmqr6iswg6@ptys'
+    const UPI_NAME = import.meta.env.VITE_UPI_NAME || 'KGS Store'
 
     useEffect(() => {
         if (!orderToken) {
@@ -121,8 +124,18 @@ export default function UPIPaymentPage() {
     const isExpired = timeLeft === 0
 
     const upiDeepLink = total
-        ? `upi://pay?pa=paytmqr6iswg6@ptys&pn=KGS%20Store&am=${total.toFixed(2)}&cu=INR&tn=Order%20${orderToken}`
+        ? `upi://pay?pa=${encodeURIComponent(UPI_VPA)}&pn=${encodeURIComponent(UPI_NAME)}&am=${total.toFixed(2)}&cu=INR&tn=Order%20${encodeURIComponent(orderToken || '')}`
         : null
+
+    const handleCopyUpi = async () => {
+        try {
+            await navigator.clipboard.writeText(UPI_VPA)
+            setCopied(true)
+            setTimeout(() => setCopied(false), 2000)
+        } catch {
+            setCopied(false)
+        }
+    }
 
     return (
         <div style={{ minHeight: '100vh', background: '#f2f4f6', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
@@ -210,10 +223,29 @@ export default function UPIPaymentPage() {
                             )}
 
                             {/* UPI ID Text */}
-                            <div style={{ background: '#f8fafc', borderRadius: 12, padding: '12px', textAlign: 'center', marginBottom: 20, border: '1px solid #e2e8f0' }}>
+                            <div style={{ background: '#f8fafc', borderRadius: 12, padding: '12px', textAlign: 'center', marginBottom: 16, border: '1px solid #e2e8f0' }}>
                                 <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>UPI ID (manual entry)</div>
-                                <div style={{ fontWeight: 800, fontSize: 16, color: '#1c1c1c', letterSpacing: '0.5px' }}>paytmqr6iswg6@ptys</div>
-                                <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 3 }}>KGS Store</div>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <span style={{ fontWeight: 800, fontSize: 15, color: '#1c1c1c', letterSpacing: '0.4px' }}>{UPI_VPA}</span>
+                                    <button
+                                        type="button"
+                                        onClick={handleCopyUpi}
+                                        style={{
+                                            padding: '4px 10px',
+                                            borderRadius: 8,
+                                            border: '1px solid #cbd5e1',
+                                            background: copied ? '#dcfce7' : '#ffffff',
+                                            color: copied ? '#15803d' : '#2563eb',
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                        }}
+                                        aria-label="Copy UPI ID"
+                                    >
+                                        {copied ? '✓ Copied' : 'Copy'}
+                                    </button>
+                                </div>
+                                <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>{UPI_NAME}</div>
                             </div>
 
                             {/* Verification Animation and Message */}
@@ -260,11 +292,30 @@ export default function UPIPaymentPage() {
                                             Your payment is being verified
                                         </h4>
                                         <p style={{ margin: 0, fontSize: 12, color: '#64748b', lineHeight: 1.4, fontWeight: 500 }}>
-                                            Do not close this page or click back. We will automatically redirect you once confirmed.
+                                            We will automatically update once confirmed. You can also check status anytime from My Orders.
                                         </p>
                                     </div>
                                 </div>
                             )}
+
+                            {/* Safe exit / support row */}
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 18 }}>
+                                <button
+                                    type="button"
+                                    onClick={() => navigate('/orders')}
+                                    style={{ flex: 1, padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+                                >
+                                    ← My Orders
+                                </button>
+                                <a
+                                    href={`https://wa.me/919987502271?text=${encodeURIComponent(`Hi KGS, I need help with UPI payment for Order #${orderToken}`)}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{ flex: 1, padding: '10px 12px', borderRadius: 10, background: '#dcfce7', color: '#15803d', fontSize: 13, fontWeight: 700, textDecoration: 'none', textAlign: 'center' }}
+                                >
+                                    💬 Help
+                                </a>
+                            </div>
                         </motion.div>
                     )}
 

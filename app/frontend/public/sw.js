@@ -1,8 +1,18 @@
-// Service Worker v40 — Smart caching for Ketan Stores PWA
-// Strategy: Cache-first for fonts/icons, Network-first for API, Shell cached on install
-const CACHE_VERSION = 'v40'
+// Service Worker v41 — Bounded caching for Ketan Stores PWA
+// Strategy: Cache-first for fonts/images (max 150 entries), Network-first for API & JS/CSS, Shell cached on install
+const CACHE_VERSION = 'v41'
 const SHELL_CACHE = `ketan-shell-${CACHE_VERSION}`
 const ASSET_CACHE = `ketan-assets-${CACHE_VERSION}`
+const MAX_ASSET_ENTRIES = 150
+
+async function trimCache(cacheName, maxEntries) {
+  const cache = await caches.open(cacheName)
+  const keys = await cache.keys()
+  if (keys.length > maxEntries) {
+    const deleteCount = keys.length - maxEntries
+    await Promise.all(keys.slice(0, deleteCount).map((k) => cache.delete(k)))
+  }
+}
 
 // App shell resources to pre-cache on install
 const SHELL_URLS = [
@@ -66,7 +76,7 @@ self.addEventListener('fetch', (event) => {
           if (cached) return cached
           return fetch(event.request).then((response) => {
             if (response && response.status === 200) {
-              cache.put(event.request, response.clone())
+              cache.put(event.request, response.clone()).then(() => trimCache(ASSET_CACHE, MAX_ASSET_ENTRIES))
             }
             return response
           }).catch(() => cached || new Response('Font unavailable', { status: 503 }))
@@ -85,7 +95,7 @@ self.addEventListener('fetch', (event) => {
           if (cached) return cached
           return fetch(event.request).then((response) => {
             if (response && response.status === 200) {
-              cache.put(event.request, response.clone())
+              cache.put(event.request, response.clone()).then(() => trimCache(ASSET_CACHE, MAX_ASSET_ENTRIES))
             }
             return response
           }).catch(() => cached || new Response('', { status: 504 }))

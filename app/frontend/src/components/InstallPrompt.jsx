@@ -22,6 +22,20 @@ export default function InstallPrompt() {
     return () => window.removeEventListener('beforeinstallprompt', handlePrompt)
   }, [])
 
+  const [iosHint, setIosHint] = useState(false)
+  const [unsupportedHint, setUnsupportedHint] = useState(false)
+
+  // Always attach manual trigger listener cleanly (even if dismissed earlier)
+  useEffect(() => {
+    const handleManualTrigger = () => {
+      setIosHint(false)
+      setUnsupportedHint(false)
+      setShow(true)
+    }
+    window.addEventListener('pwa-manual-prompt', handleManualTrigger)
+    return () => window.removeEventListener('pwa-manual-prompt', handleManualTrigger)
+  }, [])
+
   useEffect(() => {
     // Check if actually running as installed PWA
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
@@ -46,10 +60,6 @@ export default function InstallPrompt() {
 
     const isDismissedSession = sessionStorage.getItem('pwa_install_dismissed') === 'true'
 
-    // Manual trigger (from profile page)
-    const handleManualTrigger = () => setShow(true)
-    window.addEventListener('pwa-manual-prompt', handleManualTrigger)
-
     if (isDismissedSession || isDismissedRecent || isInstalled || isStandalone) return
 
     // Show prompt after a short delay on mount if ready
@@ -61,7 +71,6 @@ export default function InstallPrompt() {
 
     return () => {
       clearTimeout(timer)
-      window.removeEventListener('pwa-manual-prompt', handleManualTrigger)
     }
   }, [deferredPrompt, isIOS])
 
@@ -75,12 +84,9 @@ export default function InstallPrompt() {
       }
       setDeferredPrompt(null)
     } else if (isIOS) {
-      alert("To install on iOS:\n1. Tap the Share button (bottom of screen)\n2. Select 'Add to Home Screen'")
-      localStorage.setItem('pwa_install_status', 'installed')
-      setShow(false)
+      setIosHint(true)
     } else {
-      alert("Installation is not supported in this browser. Try using Chrome or Safari.")
-      setShow(false)
+      setUnsupportedHint(true)
     }
   }
 
@@ -104,7 +110,21 @@ export default function InstallPrompt() {
           exit={{ opacity: 0, y: 50 }}
         >
           <div className="pwa-prompt-card">
-            {secondaryMessage ? (
+            {iosHint ? (
+              <div className="pwa-secondary-msg">
+                <div className="pwa-icon">📲</div>
+                <h3>Add to Home Screen</h3>
+                <p>1. Tap the <strong>Share</strong> icon in Safari.<br />2. Choose <strong>Add to Home Screen</strong>.</p>
+                <button className="pwa-btn-yes" style={{ width: '100%', padding: '12px', borderRadius: 12, border: 'none', fontWeight: 700, cursor: 'pointer' }} onClick={() => setShow(false)}>Got it</button>
+              </div>
+            ) : unsupportedHint ? (
+              <div className="pwa-secondary-msg">
+                <div className="pwa-icon">🌐</div>
+                <h3>Browser Not Supported</h3>
+                <p>Try opening Ketan Stores in Chrome, Edge, or Safari to install the app.</p>
+                <button className="pwa-btn-yes" style={{ width: '100%', padding: '12px', borderRadius: 12, border: 'none', fontWeight: 700, cursor: 'pointer' }} onClick={() => setShow(false)}>Close</button>
+              </div>
+            ) : secondaryMessage ? (
               <motion.div 
                 className="pwa-secondary-msg"
                 initial={{ opacity: 0, scale: 0.9 }}
@@ -136,9 +156,9 @@ export default function InstallPrompt() {
           <style dangerouslySetInnerHTML={{ __html: `
             .pwa-prompt-overlay {
               position: fixed;
-              bottom: 20px;
-              left: 20px;
-              right: 20px;
+              bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+              left: 16px;
+              right: 16px;
               z-index: 9999;
               display: flex;
               justify-content: center;
