@@ -244,3 +244,10 @@ export const downloadAdminOrdersCsv = async (days = 30, adminToken) => {
     a.remove()
     URL.revokeObjectURL(url)
 }
+
+// ── Store Config & UPI UTR Reference (P0) ──────────────────────
+export const getStoreConfig = (signal) =>
+    request('GET', `/api/store-config?t=${Date.now()}`, null, signal)
+
+export const submitOrderPaymentRef = (orderToken, paymentRef) =>
+    request('PATCH', `/api/orders/${encodeURIComponent(orderToken)}/payment-ref`, { payment_ref: paymentRef })

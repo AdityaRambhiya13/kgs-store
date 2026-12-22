@@ -61,13 +61,19 @@ export function CartProvider({ children }) {
 
 
     const setQuantity = (productId, qty) => {
-        if (qty <= 0) {
+        const safeQty = Math.min(100, Math.max(0, Number(qty) || 0))
+        if (safeQty <= 0) {
             setCart(prev => {
                 const { [productId]: _, ...rest } = prev
                 return rest
             })
         } else {
-            setCart(prev => ({ ...prev, [productId]: { ...prev[productId], quantity: qty } }))
+            setCart(prev => {
+                const existing = prev[productId]
+                if (!existing) return prev
+                if (safeQty > existing.quantity && existing.in_stock === false) return prev
+                return { ...prev, [productId]: { ...existing, quantity: safeQty } }
+            })
         }
     }
 

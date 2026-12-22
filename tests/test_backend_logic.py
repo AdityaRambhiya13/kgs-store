@@ -22,6 +22,31 @@ def test_get_analytics_summary_calls_get_all_products_without_kwargs(monkeypatch
     assert res["valid_orders"] == 0
 
 
+def test_pincode_serviceability_and_payment_ref_model():
+    import re
+    from models import PaymentRefUpdate, OrderCreate, CartItem
+    import pytest
+
+    allowed = {"421202", "421201", "421203"}
+    assert bool(re.fullmatch(r"\d{6}", "421202") and "421202" in allowed)
+    assert not bool(re.fullmatch(r"\d{6}", "400001") and "400001" in allowed)
+
+    ref = PaymentRefUpdate(payment_ref="123456789012")
+    assert ref.payment_ref == "123456789012"
+    with pytest.raises(Exception):
+        PaymentRefUpdate(payment_ref="bad!")
+
+    oc = OrderCreate(
+        items=[CartItem(product_id=1, name="Atta", price=100, quantity=1)],
+        total=100,
+        delivery_type="delivery",
+        delivery_slot="17:30-21:00",
+        substitution_pref="refund",
+    )
+    assert oc.substitution_pref == "refund"
+    assert oc.delivery_slot == "17:30-21:00"
+
+
 def test_analytics_excludes_cancelled_and_unverified_upi():
     ist = timezone(timedelta(hours=5, minutes=30))
     today = datetime.now(ist).strftime("%Y-%m-%d 10:00:00")

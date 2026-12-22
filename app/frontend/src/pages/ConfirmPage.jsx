@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 import { useCart } from '../CartContext'
-import { placeOrder, cancelOrder } from '../api'
+import { placeOrder, cancelOrder, getStoreConfig } from '../api'
+import { formatINR } from '../utils/pricing'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useAuth } from '../AuthContext'
 
@@ -55,6 +56,8 @@ export default function ConfirmPage() {
     const { cartItems, cartTotal, clearCart } = useCart()
     const { user, updateAddress } = useAuth()
     const navigate = useNavigate()
+    const location = useLocation()
+    const reorderNotice = location.state?.reorderNotice || ''
 
     const [error, setError] = useState('')
     const [loading, setLoading] = useState(false)
@@ -62,11 +65,27 @@ export default function ConfirmPage() {
     const [orderPlaced, setOrderPlaced] = useState(false)
     const [deliveryType, setDeliveryType] = useState('pickup')
     const [deliveryTime, setDeliveryTime] = useState('same_day')
+    const [deliverySlot, setDeliverySlot] = useState('')
+    const [substitutionPref, setSubstitutionPref] = useState('call_me')
     const [paymentMethod, setPaymentMethod] = useState('cod')  // 'upi' | 'cod'
     const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
+    const [storeConfig, setStoreConfig] = useState({
+        serviceable_pincodes: ['421202', '421201', '421203'],
+        delivery_slots: ['09:00-12:00', '13:00-17:00', '17:30-21:00'],
+        free_delivery_threshold: 1000,
+        delivery_fee: 40,
+    })
 
-    const FREE_DELIVERY_THRESHOLD = 1000
-    const DELIVERY_FEE = 40
+    useEffect(() => {
+        getStoreConfig().then(cfg => {
+            if (cfg && Array.isArray(cfg.serviceable_pincodes)) {
+                setStoreConfig(cfg)
+            }
+        }).catch(() => {})
+    }, [])
+
+    const FREE_DELIVERY_THRESHOLD = Number(storeConfig.free_delivery_threshold || 1000)
+    const DELIVERY_FEE = Number(storeConfig.delivery_fee || 40)
 
     const isFreeDelivery = cartTotal >= FREE_DELIVERY_THRESHOLD
     const activeDeliveryFee = (deliveryType === 'delivery' && !isFreeDelivery) ? DELIVERY_FEE : 0
@@ -132,7 +151,8 @@ export default function ConfirmPage() {
                 total: finalTotal,
                 delivery_type: deliveryType,
                 delivery_time: deliveryTime,
-                delivery_fee: activeDeliveryFee,
+                delivery_slot: deliverySlot || undefined,
+                substitution_pref: substitutionPref,
                 payment_method: effectivePayment
             }
 
@@ -143,6 +163,10 @@ export default function ConfirmPage() {
                 }
                 if (addressForm.pincode.length !== 6) {
                     setError('Pincode must be exactly 6 digits.')
+                    setLoading(false); return
+                }
+                if (!storeConfig.serviceable_pincodes.includes(addressForm.pincode)) {
+                    setError(`Home delivery currently serves PINs: ${storeConfig.serviceable_pincodes.join(', ')}. Switch to free Store Pickup or message us on WhatsApp.`)
                     setLoading(false); return
                 }
                 payload.address = addressForm
@@ -183,6 +207,10 @@ export default function ConfirmPage() {
             }
             if (addressForm.pincode.length !== 6) {
                 setError('Pincode must be exactly 6 digits.')
+                return
+            }
+            if (!storeConfig.serviceable_pincodes.includes(addressForm.pincode)) {
+                setError(`Home delivery currently serves PINs: ${storeConfig.serviceable_pincodes.join(', ')}. Switch to free Store Pickup or message us on WhatsApp.`)
                 return
             }
         }
@@ -268,9 +296,15 @@ export default function ConfirmPage() {
 
                                 <div className="confirm-total">
                                     <span>To Pay</span>
-                                    <span style={{ color: 'var(--primary)', fontSize: '24px' }}>₹{finalTotal.toFixed(0)}</span>
+                                    <span style={{ color: 'var(--primary)', fontSize: '24px' }}>{formatINR(finalTotal)}</span>
                                 </div>
                             </div>
+
+                            {reorderNotice && (
+                                <div role="status" style={{ marginBottom: 14, padding: '10px 12px', borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: 13, fontWeight: 600 }}>
+                                    ℹ️ {reorderNotice}
+                                </div>
+                            )}
 
                             {/* Delivery Type */}
                             <div className="delivery-toggle">
@@ -316,6 +350,64 @@ export default function ConfirmPage() {
                                         📅 Next Day
                                     </button>
                                 </div>
+                                {deliveryType === 'delivery' && (storeConfig.delivery_slots || []).length > 0 && (
+                                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                                        {storeConfig.delivery_slots.map(slot => (
+                                            <button
+                                                key={slot}
+                                                type="button"
+                                                onClick={() => setDeliverySlot(prev => prev === slot ? '' : slot)}
+                                                style={{
+                                                    padding: '6px 12px',
+                                                    borderRadius: 999,
+                                                    border: deliverySlot === slot ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                                                    background: deliverySlot === slot ? '#eff6ff' : '#fff',
+                                                    color: deliverySlot === slot ? '#1d4ed8' : '#475569',
+                                                    fontSize: 12,
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                🕐 {slot}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                                {deliveryType === 'pickup' && (
+                                    <p style={{ fontSize: 12.5, color: '#475569', marginTop: 8 }}>
+                                        📍 Pickup at G3, G4, Vasant Chamber, Gupte Rd, Dombivli (W) · Open 9 AM–10 PM
+                                    </p>
+                                )}
+                            </div>
+
+                            {/* Substitution Preference */}
+                            <div className="delivery-toggle" style={{ marginTop: '16px', marginBottom: '16px' }}>
+                                <label>If an item is unavailable while packing</label>
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                                    {[
+                                        { id: 'call_me', label: '📞 Call me first' },
+                                        { id: 'best_match', label: '⇄ Best equivalent' },
+                                        { id: 'refund', label: '₹ Remove / refund' },
+                                    ].map(opt => (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            onClick={() => setSubstitutionPref(opt.id)}
+                                            style={{
+                                                padding: '7px 12px',
+                                                borderRadius: 10,
+                                                border: substitutionPref === opt.id ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                                                background: substitutionPref === opt.id ? '#eff6ff' : '#fff',
+                                                color: substitutionPref === opt.id ? '#1d4ed8' : '#475569',
+                                                fontSize: 12.5,
+                                                fontWeight: 700,
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    ))}
+                                </div>
                             </div>
 
                             <div className="confirm-phone-group" style={{ marginBottom: 16 }}>
@@ -329,36 +421,39 @@ export default function ConfirmPage() {
                             {deliveryType === 'delivery' && (
                                 <div className="address-form-group" style={{ marginBottom: 16 }}>
                                     <h3 style={{ fontSize: 16, marginBottom: 12 }}>Delivery Address</h3>
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                                    <div className="confirm-address-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
                                         <div>
-                                            <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Flat/House No. *</label>
-                                            <input type="text" className="input" name="flat_no" value={addressForm.flat_no} onChange={handleAddressChange} style={{ padding: '10px' }} />
+                                            <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Flat / Wing No. *</label>
+                                            <input type="text" className="input" name="flat_no" value={addressForm.flat_no} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} />
                                         </div>
                                         <div>
-                                            <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Building/Apartment *</label>
-                                            <input type="text" className="input" name="building_name" value={addressForm.building_name} onChange={handleAddressChange} style={{ padding: '10px' }} />
+                                            <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Building/Society *</label>
+                                            <input type="text" className="input" name="building_name" value={addressForm.building_name} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} />
                                         </div>
                                     </div>
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                                    <div className="confirm-address-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
                                         <div>
                                             <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Road/Street *</label>
-                                            <input type="text" className="input" name="road_name" value={addressForm.road_name} onChange={handleAddressChange} style={{ padding: '10px' }} />
+                                            <input type="text" className="input" name="road_name" value={addressForm.road_name} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} />
                                         </div>
                                         <div>
                                             <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Area/Locality *</label>
-                                            <input type="text" className="input" name="area_name" value={addressForm.area_name} onChange={handleAddressChange} style={{ padding: '10px' }} />
+                                            <input type="text" className="input" name="area_name" value={addressForm.area_name} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} />
                                         </div>
                                     </div>
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                                    <div className="confirm-address-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
                                         <div>
                                             <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Landmark (Optional)</label>
-                                            <input type="text" className="input" name="landmark" value={addressForm.landmark} onChange={handleAddressChange} style={{ padding: '10px' }} />
+                                            <input type="text" className="input" name="landmark" value={addressForm.landmark} onChange={handleAddressChange} style={{ padding: '10px', fontSize: 16 }} />
                                         </div>
                                         <div>
                                             <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Pincode *</label>
-                                            <input type="text" inputMode="numeric" maxLength={6} className="input" name="pincode" value={addressForm.pincode} onChange={e => setAddressForm(prev => ({ ...prev, pincode: e.target.value.replace(/\D/g, '') }))} style={{ padding: '10px' }} />
+                                            <input type="text" inputMode="numeric" maxLength={6} className="input" name="pincode" value={addressForm.pincode} onChange={e => setAddressForm(prev => ({ ...prev, pincode: e.target.value.replace(/\D/g, '') }))} style={{ padding: '10px', fontSize: 16 }} placeholder="421202" />
                                         </div>
                                     </div>
+                                    <p style={{ fontSize: 11.5, color: '#64748b', marginTop: -4 }}>
+                                        Serviceable delivery PINs: {storeConfig.serviceable_pincodes.join(', ')}
+                                    </p>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '16px' }}>
                                         <input type="checkbox" id="saveAsHome" checked={saveAsHome} onChange={(e) => setSaveAsHome(e.target.checked)} style={{ width: '16px', height: '16px', accentColor: 'var(--primary)' }} />
                                         <label htmlFor="saveAsHome" style={{ fontSize: 14, cursor: 'pointer', margin: 0 }}>Save as Home Address</label>

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getOrderHistory, cancelOrder } from '../api'
+import { getOrderHistory, cancelOrder, getProducts } from '../api'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useCart } from '../CartContext'
 import { useAuth } from '../AuthContext'
@@ -31,7 +31,7 @@ export default function OrderHistoryPage() {
             setLoading(true)
             setError('')
             try {
-                const data = await getOrderHistory(user.token)
+                const data = await getOrderHistory()
                 setOrders(Array.isArray(data) ? data : [])
             } catch (e) {
                 setError(e.message || 'Failed to load order history. The server may be starting up — please try again.')
@@ -49,32 +49,57 @@ export default function OrderHistoryPage() {
         setLoading(true)
         setError('')
         setOrders(null)
-        getOrderHistory(user.token)
+        getOrderHistory()
             .then(data => setOrders(Array.isArray(data) ? data : []))
             .catch(e => { setError(e.message || 'Failed. Please try again.'); setOrders([]) })
             .finally(() => setLoading(false))
     }
 
     const { addToCart } = useCart()
-    const handleReorder = (e, order) => {
+    const [reorderLoading, setReorderLoading] = useState(null)
+    const handleReorder = async (e, order) => {
         e.stopPropagation()
+        setCancelMsg('')
+        setReorderLoading(order.token)
         try {
             const parsed = JSON.parse(order.items_json || '[]')
             if (!Array.isArray(parsed) || !parsed.length) return
+            const liveProducts = await getProducts().catch(() => [])
+            const byId = new Map((Array.isArray(liveProducts) ? liveProducts : []).map(p => [p.id, p]))
+            const skipped = []
+            let added = 0
             parsed.forEach(it => {
+                const pid = it.product_id || it.id
+                const live = byId.get(pid)
+                if (byId.size > 0 && (!live || live.is_visible === false || live.in_stock === false)) {
+                    skipped.push(it.name || `Item #${pid}`)
+                    return
+                }
+                const src = live || it
                 addToCart({
-                    id: it.product_id || it.id,
-                    name: it.name,
-                    price: Number(it.price || 0),
-                    mrp: Number(it.mrp || it.price || 0),
-                    unit: it.unit || 'pc',
-                    image_url: it.image_url || '',
-                    in_stock: true,
+                    id: pid,
+                    name: src.name || it.name,
+                    price: Number(src.price ?? it.price ?? 0),
+                    mrp: Number(src.mrp ?? it.mrp ?? src.price ?? it.price ?? 0),
+                    unit: src.unit || it.unit || 'pc',
+                    image_url: src.image_url || it.image_url || '',
+                    in_stock: live ? live.in_stock !== false : true,
                 }, Number(it.quantity || 1))
+                added += 1
             })
-            navigate('/confirm')
+            if (added === 0) {
+                setCancelMsg('None of the items from this order are currently in stock.')
+                return
+            }
+            if (skipped.length > 0) {
+                navigate('/confirm', { state: { reorderNotice: `Skipped unavailable items: ${skipped.join(', ')}` } })
+            } else {
+                navigate('/confirm')
+            }
         } catch {
             setCancelMsg('Could not reorder items from this order.')
+        } finally {
+            setReorderLoading(null)
         }
     }
 
@@ -189,9 +214,10 @@ export default function OrderHistoryPage() {
                                                         <button
                                                             className="btn btn-ghost"
                                                             style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #cbd5e1' }}
+                                                            disabled={reorderLoading === order.token}
                                                             onClick={(e) => handleReorder(e, order)}
                                                         >
-                                                            🔁 Reorder
+                                                            {reorderLoading === order.token ? 'Checking stock...' : '🔁 Reorder'}
                                                         </button>
                                                         <button
                                                             className="btn btn-primary"

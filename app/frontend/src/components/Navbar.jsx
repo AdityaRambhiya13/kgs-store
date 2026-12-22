@@ -42,9 +42,23 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
   const { cartCount, setCartOpen, lastAddedAt } = useCart()
   const { user } = useAuth()
   const navigate = useNavigate()
-  const [locationName, setLocationName] = useState('Dombivali (W)')
+  const [locationName, setLocationName] = useState(() => localStorage.getItem('kgs_area_label') || 'Dombivli (W)')
+  const [locationOpen, setLocationOpen] = useState(false)
   const [searchFocused, setSearchFocused] = useState(false)
   const searchWrapRef = useRef(null)
+
+  const AREA_PRESETS = [
+    { label: 'Dombivli (W) · 421202', pin: '421202' },
+    { label: 'Dombivli (E) · 421201', pin: '421201' },
+    { label: 'MIDC / Manpada · 421203', pin: '421203' },
+    { label: 'Store Pickup (Free)', pin: 'pickup' },
+  ]
+  const selectArea = (label) => {
+    const short = label.split(' · ')[0]
+    setLocationName(short)
+    localStorage.setItem('kgs_area_label', short)
+    setLocationOpen(false)
+  }
 
   // Geolocation is only requested on explicit user click (never auto-prompted on load)
   const handleDetectLocation = () => {
@@ -98,7 +112,14 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
             </div>
 
             {/* Location selector */}
-            <button className="nav-location-btn" style={{ minHeight: '44px' }}>
+            <button
+              type="button"
+              className="nav-location-btn"
+              style={{ minHeight: '44px' }}
+              onClick={() => setLocationOpen(o => !o)}
+              aria-expanded={locationOpen}
+              aria-label="Choose delivery area"
+            >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
               <span className="nav-location-text">
                 <span className="nav-location-label">Deliver to</span>
@@ -106,6 +127,46 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
               </span>
               <svg className="nav-location-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
+            {locationOpen && (
+              <div
+                role="dialog"
+                aria-label="Select Dombivli delivery area"
+                style={{
+                  position: 'fixed', top: 68, left: 16, right: 16, maxWidth: 320, zIndex: 1200,
+                  background: '#fff', borderRadius: 14, border: '1px solid #e2e8f0',
+                  boxShadow: '0 12px 32px rgba(15,23,42,0.16)', padding: 12,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <strong style={{ fontSize: 13, color: '#0f172a' }}>Select Area / Pickup</strong>
+                  <button type="button" onClick={() => setLocationOpen(false)} aria-label="Close area menu" style={{ border: 'none', background: 'none', fontSize: 16, cursor: 'pointer', color: '#64748b' }}>✕</button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {AREA_PRESETS.map(a => (
+                    <button
+                      key={a.label}
+                      type="button"
+                      onClick={() => selectArea(a.label)}
+                      style={{
+                        textAlign: 'left', padding: '9px 12px', borderRadius: 10, border: '1px solid #e2e8f0',
+                        background: locationName === a.label.split(' · ')[0] ? '#eff6ff' : '#f8fafc',
+                        color: locationName === a.label.split(' · ')[0] ? '#1d4ed8' : '#334155',
+                        fontSize: 13, fontWeight: 600, cursor: 'pointer',
+                      }}
+                    >
+                      {a.pin === 'pickup' ? '🏪 ' : '📍 '}{a.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => { handleDetectLocation(); setLocationOpen(false) }}
+                    style={{ textAlign: 'left', padding: '8px 12px', borderRadius: 10, border: 'none', background: 'transparent', color: '#2563eb', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    📡 Use my current location
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right: Profile + Favorite + Cart */}

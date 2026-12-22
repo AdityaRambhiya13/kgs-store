@@ -2611,6 +2611,27 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
                     </div>
                 </div>
 
+                {/* Slot, Substitution & UTR badges */}
+                {(order.delivery_slot || order.substitution_pref || order.payment_ref) && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                        {order.delivery_slot && (
+                            <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
+                                🕐 Slot: {order.delivery_slot}
+                            </span>
+                        )}
+                        {order.substitution_pref && (
+                            <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: '#fefce8', color: '#a16207', border: '1px solid #fde68a' }}>
+                                {order.substitution_pref === 'refund' ? '₹ OOS: Refund' : order.substitution_pref === 'best_match' ? '⇄ OOS: Best match' : '📞 OOS: Call first'}
+                            </span>
+                        )}
+                        {order.payment_ref && (
+                            <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: '#dcfce7', color: '#15803d', border: '1px solid #bbf7d0' }}>
+                                UTR: {order.payment_ref}
+                            </span>
+                        )}
+                    </div>
+                )}
+
                 {/* Address block */}
                 {deliveryType === 'delivery' ? (
                     addressObj ? (

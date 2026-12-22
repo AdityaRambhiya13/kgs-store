@@ -30,6 +30,8 @@ const DEFAULT_STANDARD_CATEGORIES = [
   { name: 'Cold Drinks & Juices',       emoji: '🥤', color: '#22c55e' },
   { name: 'Wellness',                   emoji: '💊', color: '#14b8a6' },
   { name: 'Tea, Coffee & Health Drinks',emoji: '☕', color: '#92400e' },
+  { name: 'Oil & Ghee',                 emoji: '🫙', color: '#d97706' },
+  { name: 'Sauces,Jams & Sizzlings',    emoji: '🍯', color: '#ea580c' },
   { name: 'Home & Lifestyle',           emoji: '🏠', color: '#0ea5e9' },
   { name: 'Pooja Needs',                emoji: '🪔', color: '#eab308' },
   { name: 'Miscellaneous',              emoji: '📦', color: '#64748b' },
@@ -173,7 +175,28 @@ const SYNONYMS = {
   "ketchup": ["sauce"],
   "sauce": ["ketchup"],
   "coffee": ["nescafe", "bru"],
-  "water": ["bisleri", "aquafina", "mineral water"]
+  "water": ["bisleri", "aquafina", "mineral water"],
+  // Marathi & local Dombivli grocery synonyms
+  "kanda": ["onion", "onions", "pyaz"],
+  "batata": ["potato", "potatoes", "aloo"],
+  "sakhar": ["sugar", "cheeni", "chini"],
+  "gahu": ["wheat", "atta", "gehun"],
+  "tandul": ["rice", "chawal", "basmati", "kolam"],
+  "toop": ["ghee", "cow ghee"],
+  "tup": ["ghee", "cow ghee"],
+  "shenga": ["peanut", "groundnut", "sing"],
+  "shengdana": ["peanut", "groundnut", "sing"],
+  "kothimbir": ["coriander", "dhaniya"],
+  "lasun": ["garlic"],
+  "lahsun": ["garlic"],
+  "halad": ["turmeric", "haldi"],
+  "haldi": ["turmeric", "halad"],
+  "meeth": ["salt", "namak"],
+  "mith": ["salt", "namak"],
+  "gul": ["jaggery", "gud"],
+  "gud": ["jaggery", "gul"],
+  "pith": ["flour", "atta"],
+  "chaha": ["tea", "chai"]
 }
 
 // ── Relevance Scoring Search Engine ─────────────────────────────
@@ -906,6 +929,18 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
       {!isSearchMode && activeCategory === 'All' && (
         <div className="hero-banner-container container">
           <HeroBanner />
+          <div style={{
+            display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px 16px', flexWrap: 'wrap',
+            marginTop: 10, padding: '8px 14px', borderRadius: 12,
+            background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a',
+            fontSize: 12.5, fontWeight: 600,
+          }}>
+            <span>✓ Open 9 AM–10 PM</span>
+            <span>· Free Pickup</span>
+            <span>· Free Delivery ₹1,000+</span>
+            <span>· COD &amp; UPI</span>
+            <a href="https://wa.me/919987502271?text=Hi%20KGS%2C%20I%20want%20to%20order%20groceries." target="_blank" rel="noopener noreferrer" style={{ color: '#15803d', fontWeight: 700, textDecoration: 'none' }}>💬 WhatsApp List</a>
+          </div>
         </div>
       )}
 
@@ -1047,7 +1082,21 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
           <div className="empty-state">
             <div className="emoji">🌾</div>
             <h3>No products found</h3>
-            <p>{searchQuery ? 'Try a different search term.' : 'Try a different category.'}</p>
+            <p>{searchQuery ? `No exact match for "${searchQuery}". Try another word or ask us directly.` : 'Try a different category.'}</p>
+            {searchQuery && (
+              <a
+                href={`https://wa.me/919987502271?text=${encodeURIComponent(`Hi KGS, do you have "${searchQuery}" available?`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'inline-block', marginTop: 14, padding: '10px 18px',
+                  borderRadius: 12, background: '#16a34a', color: '#fff',
+                  fontWeight: 700, fontSize: 14, textDecoration: 'none',
+                }}
+              >
+                💬 Request on WhatsApp
+              </a>
+            )}
           </div>
         )}
 

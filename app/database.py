@@ -211,6 +211,15 @@ def init_db():
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='otp_attempts') THEN
                     ALTER TABLE orders ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0;
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='payment_ref') THEN
+                    ALTER TABLE orders ADD COLUMN payment_ref TEXT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='substitution_pref') THEN
+                    ALTER TABLE orders ADD COLUMN substitution_pref TEXT NOT NULL DEFAULT 'call_me';
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='delivery_slot') THEN
+                    ALTER TABLE orders ADD COLUMN delivery_slot TEXT;
+                END IF;
             END $$;
 
             -- Customers table
@@ -694,8 +703,8 @@ def get_all_customers():
 
 # ── Orders ────────────────────────────────────────────────
 
-def create_order(phone: str, items: list, total: float, delivery_type: str = "pickup", delivery_time: str = "same_day", address: "Optional[str]" = None, payment_method: str = "cod") -> str:
-    """Create a new order and return the generated token."""
+def create_order(phone: str, items: list, total: float, delivery_type: str = "pickup", delivery_time: str = "same_day", address: "Optional[str]" = None, payment_method: str = "cod", substitution_pref: str = "call_me", delivery_slot: "Optional[str]" = None) -> tuple:
+    """Create a new order and return the generated token and optional delivery OTP."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -717,13 +726,36 @@ def create_order(phone: str, items: list, total: float, delivery_type: str = "pi
         if delivery_type == "delivery" and payment_method == "cod":
             delivery_otp = str(secrets.randbelow(9000) + 1000)
 
+        safe_sub = substitution_pref if substitution_pref in ("call_me", "best_match", "refund") else "call_me"
+
         cursor.execute(
-            "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (token, phone, items_json, "Processing", total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status),
+            "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, substitution_pref, delivery_slot) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (token, phone, items_json, "Processing", total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, safe_sub, delivery_slot),
         )
 
         conn.commit()
         return token, delivery_otp
+    finally:
+        release_connection(conn)
+
+
+def update_order_payment_ref(token: str, payment_ref: str) -> bool:
+    """Store customer-submitted UPI UTR/reference number on an order."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE orders SET payment_ref = %s WHERE token = %s AND payment_method = 'upi'",
+            (payment_ref.strip().upper(), token),
+        )
+        updated = cursor.rowcount > 0
+        conn.commit()
+        return updated
+    except Exception as e:
+        print(f"Error updating payment_ref for {token}: {e}")
+        if conn:
+            conn.rollback()
+        return False
     finally:
         release_connection(conn)
 

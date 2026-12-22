@@ -84,7 +84,8 @@ from database import (
     get_similar_products, get_official_categories, make_category_official,
     rename_category, get_store_status, update_store_status,
     apply_jarvis_batch, undo_jarvis_log, get_jarvis_logs,
-    log_admin_audit, get_admin_audit_logs, get_analytics_summary
+    log_admin_audit, get_admin_audit_logs, get_analytics_summary,
+    update_order_payment_ref
 )
 from jarvis import plan_jarvis_action, detect_language
 
@@ -94,7 +95,7 @@ from models import (
 
     OTPRequest, OTPVerifyRequest, CustomerOut, SignupRequest, LoginRequest, ForgotPinQuestionRequest, ForgotPinVerifyRequest, ResetPinRequest,
     CategoryMakeOfficial, CategoryRename, ChangePinRequest, ProfileUpdateRequest, AdminResetPinRequest, StoreStatusOut, StoreStatusUpdate,
-    JarvisCommandRequest, JarvisApplyRequest, JarvisUndoRequest
+    JarvisCommandRequest, JarvisApplyRequest, JarvisUndoRequest, PaymentRefUpdate
 
 )
 
@@ -526,6 +527,33 @@ def admin_list_products(request: Request, admin: dict = Depends(get_current_admi
 
 
 
+def _get_store_config() -> dict:
+    raw_pins = os.getenv("SERVICEABLE_PINCODES", "421202,421201,421203")
+    pincodes = [p.strip() for p in raw_pins.split(",") if re.fullmatch(r"\d{6}", p.strip())]
+    raw_slots = os.getenv("DELIVERY_SLOTS", "09:00-12:00,13:00-17:00,17:30-21:00")
+    slots = [s.strip() for s in raw_slots.split(",") if s.strip()]
+    free_threshold = float(os.getenv("FREE_DELIVERY_THRESHOLD", "1000"))
+    delivery_fee = float(os.getenv("DELIVERY_FEE", "40"))
+    return {
+        "serviceable_pincodes": pincodes or ["421202", "421201", "421203"],
+        "delivery_slots": slots or ["09:00-12:00", "13:00-17:00", "17:30-21:00"],
+        "free_delivery_threshold": free_threshold,
+        "delivery_fee": delivery_fee,
+        "store_hours": "9:00 AM – 10:00 PM (Mon–Sun)",
+    }
+
+
+def is_pincode_serviceable(pincode: str, allowed: List[str]) -> bool:
+    pin = (pincode or "").strip()
+    return bool(re.fullmatch(r"\d{6}", pin) and pin in set(allowed))
+
+
+@app.get("/api/store-config")
+def api_get_store_config():
+    """Public store serviceability & delivery slot configuration."""
+    return _get_store_config()
+
+
 @app.post("/api/orders")
 
 async def place_order(order: OrderCreate, request: Request, customer_token: dict = Depends(get_current_customer)):
@@ -534,7 +562,7 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
     if store_status.get("is_shutdown"):
         raise HTTPException(status_code=503, detail="Store is temporarily closed for updates. Please check back soon!")
 
-    # check_rate_limit(request, limit=3, window=600, scope="orders")
+    check_rate_limit(request, limit=10, window=600, scope="orders")
 
     
 
@@ -634,9 +662,9 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
 
 
-    if order.delivery_type == "delivery" and calculated_total < 1000.0:
-
-        calculated_total += 40.0
+    cfg = _get_store_config()
+    if order.delivery_type == "delivery" and calculated_total < cfg["free_delivery_threshold"]:
+        calculated_total += cfg["delivery_fee"]
 
 
 
@@ -651,6 +679,12 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
     if order.delivery_type == "delivery" and order.address:
 
         address_dict = order.address.model_dump()
+        if not is_pincode_serviceable(address_dict.get("pincode", ""), cfg["serviceable_pincodes"]):
+            allowed_str = ", ".join(cfg["serviceable_pincodes"])
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sorry, we currently deliver only to PIN codes: {allowed_str}. You can choose free Store Pickup or contact us on WhatsApp."
+            )
 
         address_str = json.dumps(address_dict)
 
@@ -663,9 +697,44 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
     if order.delivery_type == "delivery" and not address_str:
         raise HTTPException(status_code=400, detail="Delivery address is required for home delivery orders.")
 
-    token, delivery_otp = await asyncio.to_thread(create_order, phone, validated_items, calculated_total, order.delivery_type, order.delivery_time, address_str, order.payment_method)
+    if order.delivery_type == "delivery" and address_str:
+        try:
+            saved_addr = json.loads(address_str)
+            saved_pin = str(saved_addr.get("pincode") or "").strip() if isinstance(saved_addr, dict) else ""
+        except Exception:
+            saved_pin = ""
+        if saved_pin and not is_pincode_serviceable(saved_pin, cfg["serviceable_pincodes"]):
+            allowed_str = ", ".join(cfg["serviceable_pincodes"])
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sorry, we currently deliver only to PIN codes: {allowed_str}. You can choose free Store Pickup or contact us on WhatsApp."
+            )
 
-    response = {"token": token, "total": calculated_total, "status": "Processing", "payment_method": order.payment_method}
+    safe_slot = order.delivery_slot.strip() if order.delivery_slot else None
+    if safe_slot and safe_slot not in cfg["delivery_slots"]:
+        safe_slot = None
+
+    token, delivery_otp = await asyncio.to_thread(
+        create_order,
+        phone,
+        validated_items,
+        calculated_total,
+        order.delivery_type,
+        order.delivery_time,
+        address_str,
+        order.payment_method,
+        order.substitution_pref,
+        safe_slot,
+    )
+
+    response = {
+        "token": token,
+        "total": calculated_total,
+        "status": "Processing",
+        "payment_method": order.payment_method,
+        "substitution_pref": order.substitution_pref,
+        "delivery_slot": safe_slot,
+    }
 
     if delivery_otp:
 
@@ -687,6 +756,27 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
 
     return response
+
+
+@app.patch("/api/orders/{order_token}/payment-ref")
+async def submit_payment_ref(order_token: str, body: PaymentRefUpdate, request: Request, customer_token: dict = Depends(get_current_customer)):
+    """Customer submits optional UPI UTR/reference number for faster manual verification."""
+    check_rate_limit(request, limit=15, window=60, scope="payment-ref")
+    order = await asyncio.to_thread(get_order_by_token, order_token)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.get("phone") != customer_token.get("phone"):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    if order.get("payment_method") != "upi":
+        raise HTTPException(status_code=400, detail="Payment reference is only applicable for UPI orders")
+    if order.get("status") in ("Cancelled", "Delivered"):
+        raise HTTPException(status_code=400, detail=f"Cannot update payment reference on a {order.get('status')} order")
+    ok = await asyncio.to_thread(update_order_payment_ref, order_token, body.payment_ref)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Failed to save payment reference")
+    clean_ref = body.payment_ref.strip().upper()
+    await manager.broadcast("admin", {"type": "payment_ref_submitted", "token": order_token, "payment_ref": clean_ref})
+    return {"message": "UPI reference saved. Store will verify shortly.", "payment_ref": clean_ref}
 
 
 @app.post("/api/admin/orders/{order_token}/confirm-payment")

@@ -20,6 +20,10 @@ function getAiMetadata(product) {
     label: 'Availability',
     value: product.in_stock === false ? 'Out of Stock' : 'In Stock',
   })
+  highlights.push({
+    label: 'Quality Check',
+    value: 'Checked at store before packing · 24h replacement for damaged/expired packs',
+  })
 
   const rawDesc = String(product.description || '').trim()
   const description = rawDesc
@@ -327,12 +331,14 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
                       </div>
                       <button
                         className="pdm-similar-add-btn"
+                        disabled={prod.in_stock === false}
+                        style={prod.in_stock === false ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
                         onClick={e => {
                           e.stopPropagation()
-                          addToCart(prod, 1)
+                          if (prod.in_stock !== false) addToCart(prod, 1)
                         }}
                       >
-                        + ADD
+                        {prod.in_stock === false ? 'NA' : '+ ADD'}
                       </button>
                     </div>
                   )

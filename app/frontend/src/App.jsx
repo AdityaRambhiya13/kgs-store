@@ -386,6 +386,19 @@ export default function App() {
               <Route path="/terms"                 element={<LegalPage page="terms" />} />
               <Route path="/refund-policy"         element={<LegalPage page="refund" />} />
               <Route path="/faq"                   element={<LegalPage page="faq" />} />
+              <Route path="*" element={
+                <div style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 16px' }}>
+                  <div style={{ maxWidth: 420, width: '100%', background: '#fff', borderRadius: 20, padding: '32px 24px', textAlign: 'center', border: '1px solid #e2e8f0', boxShadow: '0 8px 24px rgba(15,23,42,0.06)' }}>
+                    <div style={{ fontSize: 44, marginBottom: 10 }}>🌾</div>
+                    <h1 style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginBottom: 6 }}>Page Not Found</h1>
+                    <p style={{ fontSize: 14, color: '#64748b', marginBottom: 20 }}>We couldn&apos;t find that page. Head back to browse groceries or message us on WhatsApp.</p>
+                    <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                      <a href="/" className="btn btn-primary" style={{ textDecoration: 'none' }}>🏠 Back to Shop</a>
+                      <a href="https://wa.me/919987502271" target="_blank" rel="noopener noreferrer" style={{ padding: '10px 18px', borderRadius: 12, background: '#dcfce7', color: '#15803d', fontWeight: 700, fontSize: 14, textDecoration: 'none' }}>💬 WhatsApp</a>
+                    </div>
+                  </div>
+                </div>
+              } />
             </Routes>
           </Suspense>
         </AnimatePresence>

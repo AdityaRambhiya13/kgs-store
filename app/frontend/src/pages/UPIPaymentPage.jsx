@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { QRCodeCanvas } from 'qrcode.react'
-import { getOrder } from '../api'
+import { getOrder, submitOrderPaymentRef } from '../api'
 
 export default function UPIPaymentPage() {
     const navigate = useNavigate()
@@ -27,6 +27,9 @@ export default function UPIPaymentPage() {
     const [orderData, setOrderData] = useState(null)
     const [timeLeft, setTimeLeft] = useState(900) // 15 min QR expiry
     const [copied, setCopied] = useState(false)
+    const [utrInput, setUtrInput] = useState('')
+    const [utrStatus, setUtrStatus] = useState('')
+    const [utrSaving, setUtrSaving] = useState(false)
     const timerRef = useRef(null)
     const UPI_VPA = import.meta.env.VITE_UPI_ID || 'paytmqr6iswg6@ptys'
     const UPI_NAME = import.meta.env.VITE_UPI_NAME || 'KGS Store'
@@ -51,7 +54,8 @@ export default function UPIPaymentPage() {
                     clearInterval(timerRef.current)
                 } else if (data.payment_status === 'rejected') {
                     clearInterval(timerRef.current)
-                    localStorage.removeItem('pendingUpiToken')
+                    sessionStorage.removeItem('pendingUpiToken')
+                    sessionStorage.removeItem('pendingUpiTotal')
                     navigate(`/status/${orderToken}`, { replace: true })
                 }
             } catch (err) {
@@ -247,6 +251,60 @@ export default function UPIPaymentPage() {
                                 </div>
                                 <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>{UPI_NAME}</div>
                             </div>
+
+                            {/* Optional UPI UTR / Reference Number */}
+                            {!isExpired && (
+                                <form
+                                    onSubmit={async (e) => {
+                                        e.preventDefault()
+                                        const clean = utrInput.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+                                        if (clean.length < 8) {
+                                            setUtrStatus('Enter at least 8 characters from your UPI receipt.')
+                                            return
+                                        }
+                                        setUtrSaving(true)
+                                        setUtrStatus('')
+                                        try {
+                                            await submitOrderPaymentRef(orderToken, clean)
+                                            setUtrStatus('✓ Saved! Store can verify your payment faster.')
+                                            setUtrInput(clean)
+                                        } catch (err) {
+                                            setUtrStatus(err?.message || 'Could not save reference.')
+                                        } finally {
+                                            setUtrSaving(false)
+                                        }
+                                    }}
+                                    style={{ background: '#f8fafc', borderRadius: 12, padding: '12px', marginBottom: 16, border: '1px solid #e2e8f0' }}
+                                >
+                                    <label htmlFor="upi-utr-input" style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
+                                        Already paid? Share UTR / Ref No. (optional)
+                                    </label>
+                                    <div style={{ display: 'flex', gap: 8 }}>
+                                        <input
+                                            id="upi-utr-input"
+                                            type="text"
+                                            inputMode="numeric"
+                                            maxLength={24}
+                                            value={utrInput}
+                                            onChange={e => setUtrInput(e.target.value.replace(/[^A-Za-z0-9]/g, ''))}
+                                            placeholder="12-digit UTR number"
+                                            style={{ flex: 1, padding: '9px 10px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 14, minWidth: 0 }}
+                                        />
+                                        <button
+                                            type="submit"
+                                            disabled={utrSaving}
+                                            style={{ padding: '9px 14px', borderRadius: 8, border: 'none', background: '#2563eb', color: '#fff', fontSize: 13, fontWeight: 700, cursor: 'pointer', flexShrink: 0 }}
+                                        >
+                                            {utrSaving ? '...' : 'Save'}
+                                        </button>
+                                    </div>
+                                    {utrStatus && (
+                                        <div style={{ fontSize: 12, marginTop: 6, fontWeight: 600, color: utrStatus.startsWith('✓') ? '#15803d' : '#b91c1c' }}>
+                                            {utrStatus}
+                                        </div>
+                                    )}
+                                </form>
+                            )}
 
                             {/* Verification Animation and Message */}
                             {!isExpired && (

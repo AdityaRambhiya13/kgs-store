@@ -78,28 +78,44 @@ export default function StatusPage() {
             host = 'localhost:8000'
         }
 
-        const ws = new WebSocket(`${protocol}//${host}/ws/customer`)
-
-        ws.onmessage = (event) => {
+        let ws = null
+        let closed = false
+        let reconnectTimer = null
+        const connectWs = () => {
+            if (closed) return
             try {
-                const data = JSON.parse(event.data)
-                // Filter updates for this specific order
-                if ((data.type === 'status_update' || data.type === 'payment_confirmed') && data.token === token) {
-                    // Refetch to get fresh OTP and status securely
-                    fetchOrder(controller.signal)
+                ws = new WebSocket(`${protocol}//${host}/ws/customer`)
+                ws.onmessage = (event) => {
+                    try {
+                        const data = JSON.parse(event.data)
+                        if ((data.type === 'status_update' || data.type === 'payment_confirmed' || data.type === 'payment_rejected') && data.token === token) {
+                            fetchOrder(controller.signal)
+                        }
+                    } catch (err) {
+                        console.error("WS parse error:", err)
+                    }
                 }
-            } catch (err) {
-                console.error("WS parse error:", err)
-            }
+                ws.onclose = () => {
+                    if (!closed) {
+                        reconnectTimer = setTimeout(connectWs, 5000)
+                    }
+                }
+                ws.onerror = () => {}
+            } catch {}
         }
+        connectWs()
 
-
-        ws.onclose = () => console.log("WS connection closed")
-        ws.onerror = (err) => console.error("WS error:", err)
+        // Polling fallback (every 10s) so updates still arrive on flaky mobile networks
+        const pollInterval = setInterval(() => {
+            fetchOrder(controller.signal)
+        }, 10000)
 
         return () => {
+            closed = true
             controller.abort()
-            ws.close()
+            clearInterval(pollInterval)
+            if (reconnectTimer) clearTimeout(reconnectTimer)
+            if (ws) ws.close()
         }
     }, [token])
 
@@ -218,12 +234,28 @@ export default function StatusPage() {
                                     {order.payment_status === 'rejected' ? (
                                         <>
                                             <strong>⚠️ Payment Verification Issue</strong><br/>
-                                            We're having trouble finding your payment in our records. Banks sometimes take a while! Could you please help us by sharing a screenshot of your payment on WhatsApp <strong>9987502271</strong>? This will help us confirm and get your order ready immediately! 🙏
+                                            We couldn&apos;t find this payment yet. Please share your payment screenshot or UTR with us so we can confirm your order right away.
+                                            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                                                <a
+                                                    href={`https://wa.me/919987502271?text=${encodeURIComponent(`Hi KGS, sharing UPI payment screenshot for Order #${order.token}`)}`}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    style={{ padding: '7px 12px', borderRadius: 8, background: '#16a34a', color: '#fff', fontWeight: 700, fontSize: 13, textDecoration: 'none' }}
+                                                >
+                                                    💬 WhatsApp Store
+                                                </a>
+                                                <a
+                                                    href="tel:+919987502271"
+                                                    style={{ padding: '7px 12px', borderRadius: 8, background: '#fff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontWeight: 700, fontSize: 13, textDecoration: 'none' }}
+                                                >
+                                                    📞 Call 99875 02271
+                                                </a>
+                                            </div>
                                         </>
                                     ) : (
                                         <>
                                             <strong>✨ Payment Verification in Progress</strong><br/>
-                                            We're confirming your payment. Your delivery OTP will appear here shortly. Thank you for your patience!
+                                            We&apos;re confirming your payment{order.payment_ref ? ` (Ref: ${order.payment_ref})` : ''}. Your delivery OTP will appear here shortly!
                                         </>
                                     )}
                                 </motion.div>

@@ -49,9 +49,14 @@ class OrderCreate(BaseModel):
     total: float = Field(..., gt=0)
     delivery_type: Literal["pickup", "delivery"] = "pickup"
     delivery_time: Literal["same_day", "next_day"] = "same_day"
+    delivery_slot: Optional[str] = Field(None, max_length=40)
+    substitution_pref: Literal["call_me", "best_match", "refund"] = "call_me"
     address: Optional[AddressDetail] = None
     save_as_home: bool = False
     payment_method: Literal["upi", "cod"] = "cod"
+
+class PaymentRefUpdate(BaseModel):
+    payment_ref: str = Field(..., min_length=8, max_length=24, pattern=r"^[A-Za-z0-9]+$")
 
 class OrderOut(BaseModel):
     id: int
@@ -64,6 +69,9 @@ class OrderOut(BaseModel):
     timestamp: str
     delivery_type: str = "pickup"
     delivery_time: str = "same_day"
+    delivery_slot: Optional[str] = None
+    substitution_pref: str = "call_me"
+    payment_ref: Optional[str] = None
     address: Optional[str] = None
     delivery_otp: Optional[str] = None
     delivered_at: Optional[str] = None

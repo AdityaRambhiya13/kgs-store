@@ -32,3 +32,17 @@ export function getDiscount(price, mrp) {
   if (!mrp || mrp <= price) return 0;
   return Math.round(((mrp - price) / mrp) * 100);
 }
+
+/**
+ * Formats an amount using Indian numbering (e.g. ₹1,250).
+ * @param {number} amount
+ * @param {number} decimals
+ * @returns {string}
+ */
+export function formatINR(amount, decimals = 0) {
+  const num = Number(amount) || 0;
+  return `₹${new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(num)}`;
+}
