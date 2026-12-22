@@ -10,7 +10,16 @@ if APP_DIR not in sys.path:
 # Ensure import works without needing live Postgres credentials
 os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
 
-from database import compute_analytics_summary
+from database import compute_analytics_summary, get_analytics_summary
+import database as db_mod
+
+
+def test_get_analytics_summary_calls_get_all_products_without_kwargs(monkeypatch):
+    monkeypatch.setattr(db_mod, "get_all_orders", lambda: [])
+    monkeypatch.setattr(db_mod, "get_all_products", lambda: [{"id": 1, "in_stock": True, "is_visible": True}])
+    res = get_analytics_summary(days=30)
+    assert res["catalog"]["total_products"] == 1
+    assert res["valid_orders"] == 0
 
 
 def test_analytics_excludes_cancelled_and_unverified_upi():

@@ -1821,10 +1821,14 @@ def compute_analytics_summary(orders: list, products: list, days: int = 30) -> d
             bucket["revenue"] = round(bucket["revenue"] + amount, 2)
             bucket["orders"] += 1
 
-        try:
-            items = json.loads(o.get("items_json") or "[]")
-        except Exception:
-            items = []
+        raw_items = o.get("items_json")
+        if isinstance(raw_items, list):
+            items = raw_items
+        else:
+            try:
+                items = json.loads(raw_items or "[]")
+            except Exception:
+                items = []
         for it in items:
             name = str(it.get("name") or "Unknown").strip()
             qty = int(it.get("quantity") or 0)
@@ -1874,5 +1878,5 @@ def compute_analytics_summary(orders: list, products: list, days: int = 30) -> d
 def get_analytics_summary(days: int = 30) -> dict:
     """Load orders & products and compute real IST-aware analytics."""
     orders = get_all_orders()
-    products = get_all_products(include_hidden=True)
+    products = get_all_products()
     return compute_analytics_summary(orders, products, days=days)

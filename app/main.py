@@ -453,7 +453,16 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 async def global_exception_handler(request: Request, exc: Exception):
     logging.exception(f"Unhandled exception on {request.method} {request.url.path}: {exc}")
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    headers = {}
+    origin = request.headers.get("origin") or ""
+    if origin and re.fullmatch(
+        r"https://(www\.)?ketanstores\.in|https://kgs-store(-[a-z0-9-]+)?\.vercel\.app|https://.*\.ketanstores\.in|http://localhost:\d+",
+        origin,
+    ):
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Allow-Credentials"] = "true"
+        headers["Vary"] = "Origin"
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"}, headers=headers)
 
 
 
