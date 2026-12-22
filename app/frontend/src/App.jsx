@@ -92,8 +92,29 @@ function PageLoader() {
   )
 }
 
+function isValidAdminToken(token) {
+  if (!token) return false
+  try {
+    const parts = token.split('.')
+    if (parts.length !== 3) return false
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '=')
+    const payload = JSON.parse(atob(padded))
+    if (payload.role && payload.role !== 'admin') return false
+    if (!payload.exp || payload.exp * 1000 <= Date.now()) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 function AdminRoute({ children }) {
-  const [authed, setAuthed] = useState(!!localStorage.getItem('adminToken'))
+  const [authed, setAuthed] = useState(() => {
+    const token = localStorage.getItem('adminToken')
+    if (isValidAdminToken(token)) return true
+    if (token) localStorage.removeItem('adminToken')
+    return false
+  })
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
