@@ -49,7 +49,7 @@ async function request(method, path, body = null, signal = null, token = null) {
                         path.includes('/api/admin') || 
                         (path === '/api/orders' && method === 'GET') ||
                         (path.startsWith('/api/orders/') && path.endsWith('/status')) ||
-                        activeToken === localStorage.getItem('adminToken');
+                        Boolean(activeToken && activeToken === localStorage.getItem('adminToken'));
                     if (isAdminRequest) {
                         window.dispatchEvent(new Event('admin-auth-error'));
                     } else {
@@ -58,7 +58,9 @@ async function request(method, path, body = null, signal = null, token = null) {
                 }
             }
             const err = await res.json().catch(() => ({ detail: res.statusText }))
-            throw new Error(err.detail || 'Request failed')
+            const error = new Error(err.detail || 'Request failed')
+            error.status = res.status
+            throw error
         }
         return res.json()
     } catch (err) {
@@ -77,9 +79,9 @@ export const getAdminProducts = (token, signal) => request('GET', '/api/admin/pr
 
 export const placeOrder = (data, token) => request('POST', '/api/orders', data, null, token)
 
-export const cancelOrder = (token) => request('POST', `/api/orders/${token}/cancel`)
+export const cancelOrder = (token) => request('POST', `/api/orders/${encodeURIComponent(token)}/cancel`)
 
-export const getOrder = (token, signal, authToken = null) => request('GET', `/api/orders/${token}`, null, signal, authToken)
+export const getOrder = (token, signal, authToken = null) => request('GET', `/api/orders/${encodeURIComponent(token)}`, null, signal, authToken)
 
 export const adminLogin = (password) => request('POST', '/api/auth/admin-login', { password })
 
@@ -177,8 +179,8 @@ export const getRecommendations = () =>
 export const getTrending = () =>
     request('GET', '/api/trending')
 
-export const getFrequentlyBoughtTogether = (productIds) =>
-    request('POST', '/api/recommendations/frequently-bought-together', { product_ids: productIds })
+export const getFrequentlyBoughtTogether = (productIds, signal = null) =>
+    request('POST', '/api/recommendations/frequently-bought-together', { product_ids: productIds }, signal)
 
 export const getReorderReminders = () =>
     request('GET', '/api/recommendations/reorder')

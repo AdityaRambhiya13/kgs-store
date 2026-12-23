@@ -26,9 +26,12 @@ export function CartProvider({ children }) {
     // Allow guest carts in localStorage — login is only required at checkout (/confirm)
 
     const addToCart = (product, delta = 1) => {
+        if (!product || product.id == null) return
         if (delta > 0 && product.in_stock === false) {
             return
         }
+        const safePrice = Number(product.price ?? product.variants?.[0]?.price ?? 0)
+        const safeMrp = Number(product.mrp ?? safePrice)
         setCart(prev => {
             const current = prev[product.id]?.quantity || 0
             const next = Math.max(0, Math.min(100, current + delta))
@@ -40,12 +43,12 @@ export function CartProvider({ children }) {
                 ...prev,
                 [product.id]: {
                     id: product.id,
-                    name: product.name,
-                    price: product.price,
-                    mrp: product.mrp || product.price,
+                    name: product.name || product.base_name || 'Item',
+                    price: Number.isFinite(safePrice) ? safePrice : 0,
+                    mrp: Number.isFinite(safeMrp) ? safeMrp : (Number.isFinite(safePrice) ? safePrice : 0),
                     unit: product.unit || 'pc',
                     in_stock: product.in_stock !== false,
-                    image_url: product.image_url,
+                    image_url: product.image_url || '',
                     quantity: next,
                 },
             }
@@ -102,6 +105,7 @@ export function CartProvider({ children }) {
     )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useCart = () => {
     const ctx = useContext(CartContext)
     if (!ctx) throw new Error('useCart must be used within CartProvider')

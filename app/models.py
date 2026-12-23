@@ -6,6 +6,17 @@ from typing import List, Optional, Literal
 import re
 import html
 
+
+def validate_safe_url(v: Optional[str]) -> Optional[str]:
+    if not isinstance(v, str):
+        return v
+    s = v.strip()
+    if not s:
+        return s
+    if re.match(r"^(https?://|/)", s, re.IGNORECASE):
+        return s
+    raise ValueError("image_url must start with http://, https://, or /")
+
 def sanitize_text(v: str) -> str:
     if not isinstance(v, str): return v
     v = re.sub(r'<[^>]*>', '', v)
@@ -45,8 +56,8 @@ class AddressDetail(BaseModel):
     pincode: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 class OrderCreate(BaseModel):
-    items: List[CartItem] = Field(..., min_length=1)
-    total: float = Field(..., gt=0)
+    items: List[CartItem] = Field(..., min_length=1, max_length=100)
+    total: float = Field(..., gt=0, allow_inf_nan=False)
     delivery_type: Literal["pickup", "delivery"] = "pickup"
     delivery_time: Literal["same_day", "next_day"] = "same_day"
     delivery_slot: Optional[str] = Field(None, max_length=40)
@@ -124,8 +135,8 @@ class ProductOut(BaseModel):
 
 class ProductCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    price: float = Field(..., gt=0)
-    mrp: float = Field(0.0, ge=0)
+    price: float = Field(..., gt=0, allow_inf_nan=False)
+    mrp: float = Field(0.0, ge=0, allow_inf_nan=False)
     description: str = Field(..., max_length=500)
     image_url: str = Field(..., max_length=500)
     category: str = Field(..., min_length=1, max_length=50)
@@ -136,8 +147,13 @@ class ProductCreate(BaseModel):
     in_stock: bool = True
     is_newly_launched: bool = False
     display_order: int = 0
-    stock_qty: Optional[int] = None
-    low_stock_threshold: int = 5
+    stock_qty: Optional[int] = Field(None, ge=0)
+    low_stock_threshold: int = Field(5, ge=0)
+
+    @field_validator("image_url")
+    @classmethod
+    def check_image_url(cls, v):
+        return validate_safe_url(v)
 
     @field_validator("name", "description", "category", "sub_category", "base_name", "unit")
     @classmethod
@@ -146,8 +162,8 @@ class ProductCreate(BaseModel):
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
-    price: Optional[float] = Field(None, gt=0)
-    mrp: Optional[float] = Field(None, ge=0)
+    price: Optional[float] = Field(None, gt=0, allow_inf_nan=False)
+    mrp: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     description: Optional[str] = Field(None, max_length=500)
     image_url: Optional[str] = Field(None, max_length=500)
     category: Optional[str] = Field(None, min_length=1, max_length=50)
@@ -160,7 +176,12 @@ class ProductUpdate(BaseModel):
     display_order: Optional[int] = None
     stock_qty: Optional[int] = Field(None, ge=0)
     low_stock_threshold: Optional[int] = Field(None, ge=0)
-    cost_price: Optional[float] = Field(None, ge=0)
+    cost_price: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+
+    @field_validator("image_url")
+    @classmethod
+    def check_image_url(cls, v):
+        return validate_safe_url(v)
 
     @field_validator("name", "description", "category", "sub_category", "base_name", "unit")
     @classmethod
@@ -322,6 +343,7 @@ class CategoryRename(BaseModel):
 
 class ProfileUpdateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=60)
+    current_pin: Optional[str] = Field(None, min_length=4, max_length=4, pattern=r"^\d{4}$")
     security_question: Optional[str] = Field(None, min_length=1, max_length=150)
     security_answer: Optional[str] = Field(None, min_length=1, max_length=100)
 
@@ -345,8 +367,13 @@ class StoreStatusOut(BaseModel):
 
 class StoreStatusUpdate(BaseModel):
     is_shutdown: bool
-    title: Optional[str] = None
-    message: Optional[str] = None
+    title: Optional[str] = Field(None, max_length=120)
+    message: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("title", "message")
+    @classmethod
+    def sanitize_status_text(cls, v):
+        return sanitize_text(v) if v else v
 
 
 class JarvisCommandRequest(BaseModel):

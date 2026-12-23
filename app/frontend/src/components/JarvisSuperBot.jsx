@@ -475,7 +475,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
         } finally {
             setBusy(false)
         }
-    }, [adminToken, handsFree, onProductsChanged, speakText, startListening, stopListening])
+    }, [adminToken, handsFree, onNavigateTab, onProductsChanged, safePreview, speakText, startListening, stopListening])
 
     useEffect(() => {
         handleSendRef.current = handleSend

@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { QRCodeCanvas } from 'qrcode.react'
 import { getOrder, submitOrderPaymentRef } from '../api'
+import { buildWsUrl } from '../utils/common'
 
 export default function UPIPaymentPage() {
     const navigate = useNavigate()
@@ -48,8 +49,8 @@ export default function UPIPaymentPage() {
                 const data = await getOrder(orderToken, controller.signal)
                 setOrderData(data)
                 
-                // If payment is confirmed (paid) or order is ready/delivered, transition
-                if (data.payment_status === 'paid' || data.status === 'Ready for Pickup' || data.status === 'Delivered') {
+                // Only treat order as confirmed when backend confirms payment_status === 'paid'
+                if (data.payment_status === 'paid') {
                     setStep('confirmed')
                     clearInterval(timerRef.current)
                 } else if (data.payment_status === 'rejected') {
@@ -84,22 +85,7 @@ export default function UPIPaymentPage() {
             checkStatus()
         }, 4000)
 
-        // WebSocket for real-time updates
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        let host = window.location.host
-        
-        const envApiUrl = import.meta.env.VITE_API_URL
-        if (envApiUrl) {
-            try {
-                host = envApiUrl.replace(/^https?:\/\//, '').split('/')[0]
-            } catch (e) {
-                console.error("Failed to parse VITE_API_URL for WebSocket:", e)
-            }
-        } else if (window.location.hostname === 'localhost') {
-            host = 'localhost:8000'
-        }
-
-        const wsUrl = `${protocol}//${host}/ws/customer`
+        const wsUrl = buildWsUrl('customer', localStorage.getItem('kgsToken') || '')
         const ws = new WebSocket(wsUrl)
 
         ws.onmessage = (event) => {
@@ -127,8 +113,9 @@ export default function UPIPaymentPage() {
     const formatTime = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
     const isExpired = timeLeft === 0
 
-    const upiDeepLink = total
-        ? `upi://pay?pa=${encodeURIComponent(UPI_VPA)}&pn=${encodeURIComponent(UPI_NAME)}&am=${total.toFixed(2)}&cu=INR&tn=Order%20${encodeURIComponent(orderToken || '')}`
+    const displayTotal = Number(orderData?.total ?? total ?? 0)
+    const upiDeepLink = displayTotal > 0
+        ? `upi://pay?pa=${encodeURIComponent(UPI_VPA)}&pn=${encodeURIComponent(UPI_NAME)}&am=${displayTotal.toFixed(2)}&cu=INR&tn=Order%20${encodeURIComponent(orderToken || '')}`
         : null
 
     const handleCopyUpi = async () => {
@@ -163,7 +150,7 @@ export default function UPIPaymentPage() {
                             {/* Amount */}
                             <div style={{ background: 'linear-gradient(135deg, #2563eb, #3b82f6)', borderRadius: 16, padding: '16px', textAlign: 'center', marginBottom: 20 }}>
                                 <div style={{ color: 'rgba(255,255,255,0.8)', fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1 }}>Total to Pay</div>
-                                <div style={{ color: 'white', fontSize: 40, fontWeight: 900, lineHeight: 1.2 }}>₹{total?.toFixed(0)}</div>
+                                <div style={{ color: 'white', fontSize: 40, fontWeight: 900, lineHeight: 1.2 }}>₹{displayTotal.toFixed(0)}</div>
                                 <div style={{ color: 'rgba(255,255,255,0.75)', fontSize: 12 }}>Order #{orderToken}</div>
                             </div>
 
@@ -178,13 +165,17 @@ export default function UPIPaymentPage() {
                                     position: 'relative',
                                     boxShadow: '0 10px 25px rgba(0,0,0,0.05)'
                                 }}>
-                                    <QRCodeCanvas
-                                        value={upiDeepLink}
-                                        size={220}
-                                        level="M"
-                                        includeMargin={false}
-                                        style={{ display: 'block', borderRadius: 8 }}
-                                    />
+                                    {upiDeepLink ? (
+                                        <QRCodeCanvas
+                                            value={upiDeepLink}
+                                            size={220}
+                                            level="M"
+                                            includeMargin={false}
+                                            style={{ display: 'block', borderRadius: 8 }}
+                                        />
+                                    ) : (
+                                        <div style={{ width: 220, height: 220, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b', fontSize: 13 }}>Loading QR...</div>
+                                    )}
                                     {isExpired && (
                                         <div style={{
                                             position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.7)',
@@ -283,8 +274,8 @@ export default function UPIPaymentPage() {
                                         <input
                                             id="upi-utr-input"
                                             type="text"
-                                            inputMode="numeric"
                                             maxLength={24}
+                                            autoCapitalize="characters"
                                             value={utrInput}
                                             onChange={e => setUtrInput(e.target.value.replace(/[^A-Za-z0-9]/g, ''))}
                                             placeholder="12-digit UTR number"
@@ -500,7 +491,7 @@ export default function UPIPaymentPage() {
                                                                 return `${addr.flat_no || ''}, ${addr.building_name || ''}, ${addr.road_name || ''}, ${addr.area_name || ''}${addr.landmark ? ` (Landmark: ${addr.landmark})` : ''}, PIN: ${addr.pincode || ''}`
                                                             }
                                                             return addr.raw || orderData.address
-                                                        } catch (e) {
+                                                        } catch {
                                                             return orderData.address
                                                         }
                                                     })()}
@@ -513,7 +504,11 @@ export default function UPIPaymentPage() {
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                                         <motion.button
                                             whileTap={{ scale: 0.97 }}
-                                            onClick={() => navigate(`/status/${orderToken}`)}
+                                            onClick={() => {
+                                                sessionStorage.removeItem('pendingUpiToken')
+                                                sessionStorage.removeItem('pendingUpiTotal')
+                                                navigate(`/status/${orderToken}`)
+                                            }}
                                             style={{
                                                 width: '100%', padding: '14px', borderRadius: 12, border: 'none',
                                                 background: 'linear-gradient(135deg, #2563eb, #3b82f6)',

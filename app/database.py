@@ -5,6 +5,7 @@ import json
 import time
 import html
 import re
+import threading
 from datetime import datetime
 from typing import Optional
 from dotenv import load_dotenv
@@ -14,46 +15,52 @@ load_dotenv(env_path)
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
-# ── Product cache ─────────────────────────────────────────
+# ── Product cache (thread-safe) ───────────────────────────
+_cache_lock = threading.Lock()
+_pool_lock = threading.Lock()
 _products_cache = None
-_products_cache_time = 0
+_products_cache_time = 0.0
 
 def _invalidate_products_cache():
-    global _products_cache
-    _products_cache = None
+    global _products_cache, _products_cache_time
+    with _cache_lock:
+        _products_cache = None
+        _products_cache_time = 0.0
+    _trending_cache["products"] = None
+    _trending_cache["timestamp"] = 0.0
 
 def _update_cache_item(product_id, updates):
     """Update a single item in the in-memory cache to avoid full re-fetches."""
-    global _products_cache
-    if _products_cache is not None:
-        for p in _products_cache:
-            if p.get('id') == product_id:
-                p.update(updates)
-                break
+    with _cache_lock:
+        if _products_cache is not None:
+            for p in _products_cache:
+                if p.get('id') == product_id:
+                    p.update(updates)
+                    break
 
 _db_pool = None
 
 def init_pool():
     global _db_pool
-    url = os.getenv("DATABASE_URL")
-    if not url:
-        raise ValueError("DATABASE_URL environment variable is not set")
-    
-    # Auto-switch to Supabase transaction bouncer port (6543) for serverless stability
-    if "supabase.com" in url and ":5432" in url:
-        print("Switching to Supabase transaction bouncer port (6543) for better performance.")
-        url = url.replace(":5432", ":6543")
+    with _pool_lock:
+        if _db_pool is not None:
+            return
+        url = os.getenv("DATABASE_URL")
+        if not url:
+            raise ValueError("DATABASE_URL environment variable is not set")
 
-    if _db_pool is None:
+        # Auto-switch to Supabase transaction bouncer port (6543) for serverless stability
+        if "supabase.com" in url:
+            url = re.sub(r"(@[^/?#]+):5432(?=[/?#]|$)", r"\1:6543", url)
+
         max_init_retries = 2
         for attempt in range(max_init_retries):
             try:
                 print(f"Initializing Postgres Pool (Attempt {attempt+1})...")
-                # Small pool, fast timeout for serverless
                 _db_pool = pool.ThreadedConnectionPool(
-                    1, 5, url, 
-                    cursor_factory=extras.RealDictCursor, 
-                    connect_timeout=10
+                    1, 10, url,
+                    cursor_factory=extras.RealDictCursor,
+                    connect_timeout=10,
                 )
                 print("Connection Pool Initialized.")
                 break
@@ -64,50 +71,53 @@ def init_pool():
                 time.sleep(1)
 
 def get_connection():
-    """Get a PostgreSQL connection with retry logic and connection health check."""
+    """Get a PostgreSQL connection with retry logic and safe health check."""
     if _db_pool is None:
         init_pool()
     assert _db_pool is not None
-    
+
     max_retries = 3
     last_err = None
     for attempt in range(max_retries):
         conn = None
         try:
             conn = _db_pool.getconn()
+            if conn and conn.closed != 0:
+                try:
+                    _db_pool.putconn(conn, close=True)
+                except Exception:
+                    pass
+                conn = None
+                conn = _db_pool.getconn()
+                if conn and conn.closed != 0:
+                    raise psycopg2.OperationalError("Replacement DB connection is closed")
             if conn:
-                if conn.closed != 0:
-                    try:
-                        _db_pool.putconn(conn, close=True)
-                    except Exception:
-                        pass
-                    conn = _db_pool.getconn()
-                # Test query execution to ensure server hasn't dropped idle connection
                 with conn.cursor() as cur:
                     cur.execute("SELECT 1")
             return conn
         except Exception as e:
             last_err = e
             print(f"Connection attempt {attempt+1} failed (testing connection): {e}")
-            if conn:
+            if conn is not None:
                 try:
                     _db_pool.putconn(conn, close=True)
                 except Exception:
                     pass
             if attempt < max_retries - 1:
                 time.sleep(0.5)
-    
+
     raise last_err or Exception("Could not get connection from pool")
 
 def release_connection(conn):
     if _db_pool is not None and conn is not None:
         try:
-            if getattr(conn, "closed", 1) == 0:
+            is_closed = getattr(conn, "closed", 1) != 0
+            if not is_closed:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
-            _db_pool.putconn(conn)
+            _db_pool.putconn(conn, close=is_closed)
         except Exception as e:
             print(f"Error releasing connection: {e}")
 
@@ -225,6 +235,9 @@ def init_db():
                 END IF;
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='customer_gstin') THEN
                     ALTER TABLE orders ADD COLUMN customer_gstin TEXT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='idempotency_key') THEN
+                    ALTER TABLE orders ADD COLUMN idempotency_key TEXT;
                 END IF;
             END $$;
 
@@ -354,7 +367,10 @@ def init_db():
 
             -- Performance indexes (Wave 4 / P1)
             CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders (phone);
+            CREATE INDEX IF NOT EXISTS idx_orders_phone_id ON orders (phone, id DESC);
             CREATE INDEX IF NOT EXISTS idx_orders_status_payment ON orders (status, payment_status);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_payment_ref_unique ON orders (payment_ref) WHERE payment_ref IS NOT NULL AND payment_ref != '';
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_unique ON orders (phone, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != '';
             CREATE INDEX IF NOT EXISTS idx_shopping_lists_phone ON shopping_lists (phone);
             CREATE INDEX IF NOT EXISTS idx_orders_timestamp ON orders (timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_customers_email ON customers (email);
@@ -425,7 +441,7 @@ def init_db():
             else:
                 print("Database empty. Initializing products...")
                 
-            cursor.execute("TRUNCATE TABLE products RESTART IDENTITY")
+            cursor.execute("TRUNCATE TABLE products RESTART IDENTITY CASCADE")
             _seed_products(cursor)
         else:
             print(f"Products already exist ({count} items). Skipping seeding.")
@@ -596,16 +612,15 @@ def _seed_products(cursor):
         print("No products found to seed.")
 
 def get_all_products():
-    """Fetch all products (5-min in-memory cache)."""
+    """Fetch all products (thread-safe 5-min in-memory cache returning copies)."""
     global _products_cache, _products_cache_time
     now = time.time()
-    if _products_cache is not None and (now - _products_cache_time) < 300:
-        return _products_cache
+    with _cache_lock:
+        if _products_cache is not None and (now - _products_cache_time) < 300:
+            return [dict(p) for p in _products_cache]
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        # Sort by category first, then ranked products (display_order > 0) before unranked
-        # within each category, so rank 1 in Dairy is first IN Dairy, not first globally.
         cursor.execute("""
             SELECT * FROM products
             ORDER BY
@@ -615,10 +630,11 @@ def get_all_products():
                 base_name,
                 price
         """)
-        rows = cursor.fetchall()
-        _products_cache = [dict(row) for row in rows]
-        _products_cache_time = now
-        return _products_cache
+        rows = [dict(row) for row in cursor.fetchall()]
+        with _cache_lock:
+            _products_cache = rows
+            _products_cache_time = now
+        return [dict(p) for p in rows]
     finally:
         release_connection(conn)
 
@@ -726,12 +742,48 @@ def get_all_customers():
 
 # ── Orders ────────────────────────────────────────────────
 
-def create_order(phone: str, items: list, total: float, delivery_type: str = "pickup", delivery_time: str = "same_day", address: "Optional[str]" = None, payment_method: str = "cod", substitution_pref: str = "call_me", delivery_slot: "Optional[str]" = None, delivery_note: "Optional[str]" = None, customer_gstin: "Optional[str]" = None) -> tuple:
-    """Create a new order and return the generated token and optional delivery OTP."""
+def create_order(phone: str, items: list, total: float, delivery_type: str = "pickup", delivery_time: str = "same_day", address: "Optional[str]" = None, payment_method: str = "cod", substitution_pref: str = "call_me", delivery_slot: "Optional[str]" = None, delivery_note: "Optional[str]" = None, customer_gstin: "Optional[str]" = None, idempotency_key: "Optional[str]" = None) -> tuple:
+    """Create a new order atomically with stock_qty validation/decrement and optional idempotency."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        
+
+        # Idempotency guard: return existing order if same (phone, idempotency_key)
+        clean_idem = idempotency_key.strip()[:120] if idempotency_key and idempotency_key.strip() else None
+        if clean_idem:
+            cursor.execute(
+                "SELECT token, delivery_otp, total, status FROM orders WHERE phone = %s AND idempotency_key = %s",
+                (phone, clean_idem),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                return existing["token"], existing["delivery_otp"]
+
+        # Atomic inventory check & decrement (prevents overselling under concurrency)
+        stock_changed = False
+        for item in sorted(items, key=lambda x: int(x["product_id"])):
+            pid = int(item["product_id"])
+            qty = int(item["quantity"])
+            cursor.execute(
+                "SELECT name, is_visible, in_stock, stock_qty FROM products WHERE id = %s FOR UPDATE",
+                (pid,),
+            )
+            prod = cursor.fetchone()
+            if not prod or not prod.get("is_visible", True):
+                raise ValueError(f"Product '{item.get('name', pid)}' is no longer available.")
+            if not prod.get("in_stock", True):
+                raise ValueError(f"Product '{prod['name']}' is out of stock.")
+            sq = prod.get("stock_qty")
+            if sq is not None:
+                if int(sq) < qty:
+                    raise ValueError(f"Only {int(sq)} left in stock for '{prod['name']}'.")
+                new_qty = int(sq) - qty
+                cursor.execute(
+                    "UPDATE products SET stock_qty = %s, in_stock = %s WHERE id = %s",
+                    (new_qty, new_qty > 0, pid),
+                )
+                stock_changed = True
+
         # Lock-free sequence generation
         cursor.execute("SELECT nextval('order_token_seq') AS value")
         token_num = cursor.fetchone()['value']
@@ -739,11 +791,9 @@ def create_order(phone: str, items: list, total: float, delivery_type: str = "pi
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         items_json = json.dumps(items)
-        
-        # Payment status: UPI orders start as 'pending', COD orders as 'cod'
+
         payment_status = "pending" if payment_method == "upi" else "cod"
-        
-        # Delivery OTP: crypto-secure for both COD and UPI delivery orders.
+
         import secrets
         delivery_otp = None
         if delivery_type == "delivery" and payment_method == "cod":
@@ -753,67 +803,140 @@ def create_order(phone: str, items: list, total: float, delivery_type: str = "pi
         safe_gstin = customer_gstin.strip().upper() if customer_gstin and customer_gstin.strip() else None
 
         cursor.execute(
-            "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, substitution_pref, delivery_slot, delivery_note, customer_gstin) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (token, phone, items_json, "Processing", total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, safe_sub, delivery_slot, delivery_note, safe_gstin),
+            "INSERT INTO orders (token, phone, items_json, status, total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, substitution_pref, delivery_slot, delivery_note, customer_gstin, idempotency_key) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (token, phone, items_json, "Processing", total, timestamp, delivery_type, delivery_time, address, delivery_otp, payment_method, payment_status, safe_sub, delivery_slot, delivery_note, safe_gstin, clean_idem),
         )
 
         conn.commit()
+        if stock_changed:
+            _invalidate_products_cache()
         return token, delivery_otp
+    except Exception:
+        if conn:
+            conn.rollback()
+        raise
     finally:
         release_connection(conn)
 
 
-def update_order_payment_ref(token: str, payment_ref: str) -> bool:
-    """Store customer-submitted UPI UTR/reference number on an order."""
+def restore_order_stock(token: str) -> bool:
+    """Atomically restore stock_qty for items in a cancelled order."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE orders SET payment_ref = %s WHERE token = %s AND payment_method = 'upi'",
-            (payment_ref.strip().upper(), token),
-        )
-        updated = cursor.rowcount > 0
+        cursor.execute("SELECT items_json FROM orders WHERE token = %s AND status = 'Cancelled'", (token,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        items = json.loads(row["items_json"] or "[]")
+        changed = False
+        for item in sorted(items, key=lambda x: int(x.get("product_id") or 0)):
+            pid = item.get("product_id")
+            qty = int(item.get("quantity") or 0)
+            if not pid or qty <= 0:
+                continue
+            cursor.execute("SELECT stock_qty FROM products WHERE id = %s FOR UPDATE", (int(pid),))
+            prod = cursor.fetchone()
+            if prod and prod.get("stock_qty") is not None:
+                new_qty = int(prod["stock_qty"]) + qty
+                cursor.execute(
+                    "UPDATE products SET stock_qty = %s, in_stock = TRUE WHERE id = %s",
+                    (new_qty, int(pid)),
+                )
+                changed = True
         conn.commit()
-        return updated
+        if changed:
+            _invalidate_products_cache()
+        return changed
     except Exception as e:
-        print(f"Error updating payment_ref for {token}: {e}")
+        print(f"Error restoring stock for {token}: {e}")
         if conn:
             conn.rollback()
         return False
     finally:
         release_connection(conn)
 
-def confirm_payment_and_generate_otp(order_token: str) -> "Optional[str]":
+
+def increment_otp_attempts(token: str) -> int:
+    """Atomically increment otp_attempts on an order and return the new count."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE orders SET otp_attempts = COALESCE(otp_attempts, 0) + 1 WHERE token = %s RETURNING otp_attempts",
+            (token,),
+        )
+        row = cursor.fetchone()
+        conn.commit()
+        return int(row["otp_attempts"]) if row else 0
+    except Exception:
+        if conn:
+            conn.rollback()
+        return 0
+    finally:
+        release_connection(conn)
+
+
+def update_order_payment_ref(token: str, payment_ref: str) -> str:
+    """Store customer-submitted UPI UTR/reference number.
+    Returns 'ok', 'duplicate', 'locked', or 'error'."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE orders SET payment_ref = %s WHERE token = %s AND payment_method = 'upi' AND payment_status = 'pending' AND status NOT IN ('Cancelled', 'Delivered')",
+            (payment_ref.strip().upper(), token),
+        )
+        updated = cursor.rowcount > 0
+        conn.commit()
+        return "ok" if updated else "locked"
+    except psycopg2.errors.UniqueViolation:
+        if conn:
+            conn.rollback()
+        return "duplicate"
+    except Exception as e:
+        print(f"Error updating payment_ref for {token}: {e}")
+        if conn:
+            conn.rollback()
+        return "error"
+    finally:
+        release_connection(conn)
+
+def confirm_payment_and_generate_otp(order_token: str) -> tuple:
     """Admin action: mark payment as received, generate secure delivery OTP.
-    Returns the plain-text OTP for delivery orders, or None for pickup."""
+    Returns (success: bool, plain_otp: Optional[str])."""
     import secrets
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        # Fetch order to check delivery_type, status & payment_method
-        cursor.execute("SELECT delivery_type, payment_method, payment_status, status FROM orders WHERE token = %s FOR UPDATE", (order_token,))
+        cursor.execute(
+            "SELECT delivery_type, payment_method, payment_status, status FROM orders WHERE token = %s FOR UPDATE",
+            (order_token,),
+        )
         row = cursor.fetchone()
         if not row:
-            return None
-        if row['status'] in ('Cancelled', 'Delivered') or row['payment_status'] == 'paid':
-            return None
+            return False, None
+        if row['status'] != 'Processing' or row['payment_status'] == 'paid' or row['payment_method'] != 'upi':
+            return False, None
 
-        delivery_type = row['delivery_type']
-        # Generate a 4-digit OTP only for delivery orders
         plain_otp = None
-        if delivery_type == 'delivery':
-            plain_otp = str(secrets.randbelow(9000) + 1000)  # Crypto-secure 1000–9999
+        if row['delivery_type'] == 'delivery':
+            plain_otp = str(secrets.randbelow(9000) + 1000)
 
         cursor.execute(
             "UPDATE orders SET payment_status = 'paid', delivery_otp = %s, status = 'Ready for Pickup' WHERE token = %s AND status = 'Processing'",
-            (plain_otp, order_token)
+            (plain_otp, order_token),
         )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            return False, None
         conn.commit()
-        return plain_otp
+        return True, plain_otp
     except Exception as e:
         print(f"Error confirming payment for {order_token}: {e}")
-        if conn: conn.rollback()
-        return None
+        if conn:
+            conn.rollback()
+        return False, None
     finally:
         release_connection(conn)
 
@@ -864,18 +987,23 @@ def get_orders_by_phone(phone: str):
     finally:
         release_connection(conn)
 
-def update_order_status(token: str, status: str) -> bool:
-    """Update order status. Returns True if updated."""
+def update_order_status(token: str, status: str, expected_status: "Optional[str]" = None) -> bool:
+    """Update order status with optional optimistic concurrency check. Returns True if updated."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("UPDATE orders SET status = %s WHERE token = %s", (status, token))
+        if expected_status is not None:
+            cursor.execute(
+                "UPDATE orders SET status = %s WHERE token = %s AND status = %s",
+                (status, token, expected_status),
+            )
+        else:
+            cursor.execute("UPDATE orders SET status = %s WHERE token = %s", (status, token))
         updated = cursor.rowcount > 0
         conn.commit()
         return updated
     finally:
         release_connection(conn)
-    return False
 
 def reject_order_payment(token: str) -> bool:
     """Explicitly mark a payment as rejected/unverified."""
@@ -883,7 +1011,7 @@ def reject_order_payment(token: str) -> bool:
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "UPDATE orders SET payment_status = 'rejected' WHERE token = %s",
+            "UPDATE orders SET payment_status = 'rejected' WHERE token = %s AND payment_method = 'upi' AND payment_status != 'paid' AND status NOT IN ('Cancelled', 'Delivered')",
             (token,)
         )
         updated = cursor.rowcount > 0
@@ -891,24 +1019,28 @@ def reject_order_payment(token: str) -> bool:
         return updated
     finally:
         release_connection(conn)
-    return False
 
-def mark_delivered(token: str) -> bool:
+def mark_delivered(token: str, expected_status: "Optional[str]" = None) -> bool:
     """Mark an order as Delivered with timestamp."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
         delivered_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        cursor.execute(
-            "UPDATE orders SET status = 'Delivered', delivered_at = %s WHERE token = %s",
-            (delivered_at, token)
-        )
+        if expected_status is not None:
+            cursor.execute(
+                "UPDATE orders SET status = 'Delivered', delivered_at = %s WHERE token = %s AND status = %s",
+                (delivered_at, token, expected_status),
+            )
+        else:
+            cursor.execute(
+                "UPDATE orders SET status = 'Delivered', delivered_at = %s WHERE token = %s",
+                (delivered_at, token),
+            )
         updated = cursor.rowcount > 0
         conn.commit()
         return updated
     finally:
         release_connection(conn)
-    return False
 
 # ── Admin Product Management ─────────────────────────────
 
@@ -1189,14 +1321,19 @@ def get_trending_products(limit: int = 12) -> list:
             except Exception:
                 pass
 
-        # Sort by frequency
+        # Sort by frequency (visible & in-stock only)
         sorted_pids = sorted(pid_counts.keys(), key=lambda x: pid_counts[x], reverse=True)
-        result = [all_products[pid] for pid in sorted_pids if pid in all_products]
+        result = [
+            all_products[pid] for pid in sorted_pids
+            if pid in all_products and all_products[pid].get('is_visible', True) and all_products[pid].get('in_stock', True)
+        ]
 
         # If no order history, pick a diverse curated set from different categories
         if not result:
             seen_cats = set()
             for p in get_all_products():
+                if not p.get('is_visible', True) or not p.get('in_stock', True):
+                    continue
                 cat = p.get('category', '')
                 if cat not in seen_cats:
                     result.append(p)
@@ -1224,9 +1361,13 @@ def get_personalized_recommendations(phone: str, limit: int = 12) -> list:
     seen_ids = set()
     top_cats = list(prefs.keys())[:5]  # Top 5 preferred categories
 
-    # Pick products from preferred categories (exclude already favorited ones to show new things)
+    # Pick products from preferred categories (visible & in-stock only)
     for cat in top_cats:
-        cat_products = [p for p in all_products if p.get('category') == cat and p['id'] not in seen_ids]
+        cat_products = [
+            p for p in all_products
+            if p.get('category') == cat and p['id'] not in seen_ids
+            and p.get('is_visible', True) and p.get('in_stock', True)
+        ]
         # Mix: some favorited, mostly new picks
         picks = cat_products[:3]
         for p in picks:
@@ -1265,8 +1406,9 @@ def get_frequently_bought_together(product_ids: list, limit: int = 4) -> list:
     if _orders_fbt_cache["orders"] is not None and (current_time - _orders_fbt_cache["timestamp"] < ORDERS_FBT_CACHE_TTL):
         orders = _orders_fbt_cache["orders"]
     else:
-        conn = get_connection()
+        conn = None
         try:
+            conn = get_connection()
             cursor = conn.cursor()
             # Fetch last 500 orders to construct high-quality associations
             cursor.execute("SELECT items_json FROM orders WHERE status != 'Cancelled' ORDER BY id DESC LIMIT 500")
@@ -1276,7 +1418,8 @@ def get_frequently_bought_together(product_ids: list, limit: int = 4) -> list:
         except Exception:
             orders = []
         finally:
-            release_connection(conn)
+            if conn is not None:
+                release_connection(conn)
 
     co_occurrences = {}
     for order in orders:
@@ -1332,6 +1475,8 @@ def get_smart_reorder_reminders(phone: str, limit: int = 6) -> list:
                 ts_str = order['timestamp']
                 try:
                     dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    if dt.tzinfo is not None:
+                        dt = dt.replace(tzinfo=None)
                 except ValueError:
                     dt = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
                 
@@ -1481,14 +1626,16 @@ def rename_category(old_name: str, new_name: str) -> bool:
             "UPDATE official_categories SET name = %s WHERE name = %s",
             (new_name, old_name)
         )
+        cat_rows = cursor.rowcount
         # 2. Update products
         cursor.execute(
             "UPDATE products SET category = %s WHERE category = %s",
             (new_name, old_name)
         )
+        prod_rows = cursor.rowcount
         conn.commit()
         _invalidate_products_cache()
-        return True
+        return (cat_rows + prod_rows) > 0
     except Exception as e:
         print(f"Error renaming category: {e}")
         if conn: conn.rollback()
@@ -1628,6 +1775,13 @@ def apply_jarvis_batch(command_text: str, language: str, action_type: str, summa
             after = {k: v for k, v in ch.get("after", {}).items() if k in _ALLOWED_JARVIS_FIELDS}
             if not after:
                 continue
+            # Fetch real current values server-side so undo cannot be poisoned by client-supplied `before`
+            cols = ", ".join(after.keys())
+            cursor.execute(f"SELECT name, unit, {cols} FROM products WHERE id = %s FOR UPDATE", (pid,))
+            existing_row = cursor.fetchone()
+            if not existing_row:
+                continue
+            real_before = {k: existing_row[k] for k in after.keys()}
             set_clauses = []
             params = []
             for k, v in after.items():
@@ -1639,7 +1793,13 @@ def apply_jarvis_batch(command_text: str, language: str, action_type: str, summa
                 tuple(params)
             )
             if cursor.rowcount > 0:
-                applied_changes.append(ch)
+                applied_changes.append({
+                    "product_id": pid,
+                    "product_name": existing_row.get("name") or ch.get("product_name", ""),
+                    "unit": existing_row.get("unit") or ch.get("unit", ""),
+                    "before": real_before,
+                    "after": after,
+                })
 
         if not applied_changes:
             conn.rollback()
@@ -1676,12 +1836,12 @@ def undo_jarvis_log(log_id: Optional[int] = None) -> Optional[dict]:
         cursor = conn.cursor()
         if log_id is not None:
             cursor.execute(
-                "SELECT * FROM jarvis_action_logs WHERE id = %s AND status = 'applied'",
+                "SELECT * FROM jarvis_action_logs WHERE id = %s AND status = 'applied' FOR UPDATE",
                 (int(log_id),)
             )
         else:
             cursor.execute(
-                "SELECT * FROM jarvis_action_logs WHERE status = 'applied' ORDER BY id DESC LIMIT 1"
+                "SELECT * FROM jarvis_action_logs WHERE status = 'applied' ORDER BY id DESC LIMIT 1 FOR UPDATE"
             )
         log = cursor.fetchone()
         if not log:
@@ -1733,9 +1893,10 @@ def get_jarvis_logs(limit: int = 25) -> list:
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        safe_limit = max(1, min(int(limit or 25), 100))
         cursor.execute(
             "SELECT * FROM jarvis_action_logs ORDER BY id DESC LIMIT %s",
-            (int(limit),)
+            (safe_limit,)
         )
         rows = cursor.fetchall()
         result = []

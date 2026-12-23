@@ -24,7 +24,7 @@ export default function ImageMapper() {
   const [images, setImages] = useState([])
   const [search, setSearch] = useState('')
   const [imgSearch, setImgSearch] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [, setLoading] = useState(true)
   const [status, setStatus] = useState({ type: '', msg: '' })
   const [token, setToken] = useState(localStorage.getItem('adminToken') || '')
   const [password, setPassword] = useState('')
@@ -50,6 +50,7 @@ export default function ImageMapper() {
     if (token) {
       loadData()
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
   async function loadData() {

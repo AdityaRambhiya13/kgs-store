@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, Suspense, lazy } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { getOrder, cancelOrder } from '../api'
+import { buildWsUrl } from '../utils/common'
 import ProgressSteps from '../components/ProgressSteps'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -36,25 +37,34 @@ export default function StatusPage() {
     const [cancelLoading, setCancelLoading] = useState(false)
     const [cancelMsg, setCancelMsg] = useState('')
 
-    const fetchOrder = async (signal) => {
+    const fetchOrder = useCallback(async (signal) => {
         try {
             const data = await getOrder(token, signal)
             if (signal?.aborted) return
             setOrder(data)
-            const isDone = data.status === 'Ready for Pickup' || data.status === 'Delivered'
-            if (isDone && !celebratedRef.current) {
+            setNotFound(false)
+            const isTerminal = data.status === 'Delivered' || data.status === 'Cancelled'
+            if ((data.status === 'Ready for Pickup' || data.status === 'Delivered') && !celebratedRef.current) {
                 celebratedRef.current = true
                 fireConfetti()
+            }
+            if (isTerminal && intervalRef.current) {
                 clearInterval(intervalRef.current)
+                intervalRef.current = null
             }
         } catch (err) {
             if (err?.name === 'AbortError') return
-            setNotFound(true)
-            clearInterval(intervalRef.current)
+            if (err?.status === 404 || err?.status === 403) {
+                setNotFound(true)
+                if (intervalRef.current) {
+                    clearInterval(intervalRef.current)
+                    intervalRef.current = null
+                }
+            }
         } finally {
             if (!signal?.aborted) setLoading(false)
         }
-    }
+    }, [token])
 
     useEffect(() => {
         const controller = new AbortController()
@@ -62,29 +72,13 @@ export default function StatusPage() {
         // Initial fetch
         fetchOrder(controller.signal)
 
-        // WebSocket for live updates
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        let host = window.location.host
-        
-        const envApiUrl = import.meta.env.VITE_API_URL
-        if (envApiUrl) {
-            try {
-                // Extract host from URL (e.g., https://api.example.com -> api.example.com)
-                host = envApiUrl.replace(/^https?:\/\//, '').split('/')[0]
-            } catch (e) {
-                console.error("Failed to parse VITE_API_URL for WebSocket:", e)
-            }
-        } else if (window.location.hostname === 'localhost') {
-            host = 'localhost:8000'
-        }
-
         let ws = null
         let closed = false
         let reconnectTimer = null
         const connectWs = () => {
             if (closed) return
             try {
-                ws = new WebSocket(`${protocol}//${host}/ws/customer`)
+                ws = new WebSocket(buildWsUrl('customer', localStorage.getItem('kgsToken') || ''))
                 ws.onmessage = (event) => {
                     try {
                         const data = JSON.parse(event.data)
@@ -101,23 +95,28 @@ export default function StatusPage() {
                     }
                 }
                 ws.onerror = () => {}
-            } catch {}
+            } catch {
+                // websocket optional fallback
+            }
         }
         connectWs()
 
         // Polling fallback (every 10s) so updates still arrive on flaky mobile networks
-        const pollInterval = setInterval(() => {
+        intervalRef.current = setInterval(() => {
             fetchOrder(controller.signal)
         }, 10000)
 
         return () => {
             closed = true
             controller.abort()
-            clearInterval(pollInterval)
+            if (intervalRef.current) {
+                clearInterval(intervalRef.current)
+                intervalRef.current = null
+            }
             if (reconnectTimer) clearTimeout(reconnectTimer)
             if (ws) ws.close()
         }
-    }, [token])
+    }, [token, fetchOrder])
 
     const handleCancel = async () => {
         setCancelLoading(true)
@@ -133,6 +132,7 @@ export default function StatusPage() {
 
     const isReady = order?.status === 'Ready for Pickup'
     const isDelivered = order?.status === 'Delivered'
+    const isCancelled = order?.status === 'Cancelled'
     const deliveryType = order?.delivery_type || 'pickup'
     const deliveryTime = order?.delivery_time || 'same_day'
     let addressObj = null
@@ -142,7 +142,7 @@ export default function StatusPage() {
 
     let items = []
     if (order?.items_json) {
-        try { items = typeof order.items_json === 'string' ? JSON.parse(order.items_json) : order.items_json } catch { }
+        try { items = typeof order.items_json === 'string' ? JSON.parse(order.items_json) : order.items_json } catch { items = [] }
     }
 
     if (loading) {
@@ -187,19 +187,21 @@ export default function StatusPage() {
                         <ProgressSteps status={order.status} deliveryType={deliveryType} />
 
                         <motion.div className="status-message" style={{ marginTop: 32 }} layout transition={{ duration: 0.4 }}>
-                            <h3 style={{ fontSize: 22, marginBottom: 8, color: isDelivered ? 'var(--secondary)' : 'var(--text)' }}>
-                                {isDelivered ? 'Delivered!' : isReady ? (deliveryType === 'delivery' ? 'Out for Delivery!' : 'Ready for Pickup!') : 'Preparing'}
+                            <h3 style={{ fontSize: 22, marginBottom: 8, color: isCancelled ? 'var(--danger)' : isDelivered ? 'var(--secondary)' : 'var(--text)' }}>
+                                {isCancelled ? 'Order Cancelled' : isDelivered ? 'Delivered!' : isReady ? (deliveryType === 'delivery' ? 'Out for Delivery!' : 'Ready for Pickup!') : 'Preparing'}
                             </h3>
                             <p style={{ color: 'var(--text-muted)', fontSize: 15, lineHeight: 1.5 }}>
-                                {isDelivered
-                                    ? 'Thanks for choosing KGS!'
-                                    : isReady
-                                        ? (deliveryType === 'delivery' ? "We'll be at your doorstep shortly." : 'Please collect your items at the counter.')
-                                        : "We're packing your items. You'll be notified when ready."}
+                                {isCancelled
+                                    ? 'This order was cancelled. Any reserved stock has been released.'
+                                    : isDelivered
+                                        ? 'Thanks for choosing KGS!'
+                                        : isReady
+                                            ? (deliveryType === 'delivery' ? "We'll be at your doorstep shortly." : 'Please collect your items at the counter.')
+                                            : "We're packing your items. You'll be notified when ready."}
                             </p>
 
-                            {/* ETA Chip — shown while processing */}
-                            {!isDelivered && !isReady && (
+                            {/* ETA Chip — shown only while processing */}
+                            {!isDelivered && !isReady && !isCancelled && (
                                 <motion.div
                                     className="order-eta-chip"
                                     style={{ margin: '16px auto 0', display: 'inline-flex' }}

@@ -35,7 +35,7 @@ const unescapeHTML = (str) => {
 export default function CategoryMapper() {
   const [products, setProducts] = useState([])
   const [search, setSearch] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [, setLoading] = useState(true)
   const [status, setStatus] = useState({ type: '', msg: '' })
   const [token, setToken] = useState(localStorage.getItem('adminToken') || '')
   const [password, setPassword] = useState('')
@@ -57,6 +57,7 @@ export default function CategoryMapper() {
       loadData()
       loadCategories()
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
   async function loadCategories() {

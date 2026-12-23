@@ -85,7 +85,7 @@ from database import (
     rename_category, get_store_status, update_store_status,
     apply_jarvis_batch, undo_jarvis_log, get_jarvis_logs,
     log_admin_audit, get_admin_audit_logs, get_analytics_summary,
-    update_order_payment_ref,
+    update_order_payment_ref, restore_order_stock, increment_otp_attempts,
     get_shopping_lists, create_shopping_list, update_shopping_list, delete_shopping_list
 )
 from jarvis import plan_jarvis_action, detect_language, match_grocery_list
@@ -162,17 +162,35 @@ except Exception as e:
 
 
 import hmac
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
-if ADMIN_PASSWORD == "admin123":
-    logging.warning("SECURITY: ADMIN_PASSWORD is using the insecure default fallback. Set ADMIN_PASSWORD in environment variables!")
-
 import secrets
-SECRET_KEY     = os.getenv("SECRET_KEY")
+from core.config import (
+    is_production,
+    get_allowed_origins,
+    is_allowed_origin as _is_allowed_origin,
+    get_store_config as _get_store_config,
+)
+from core.logging_config import configure_logging, init_sentry_if_configured
+from core.shared_state import create_state_store
+
+configure_logging()
+init_sentry_if_configured()
+
+IS_PROD = is_production()
+ALLOWED_ORIGINS = get_allowed_origins(IS_PROD)
+state_store = create_state_store()
+
+# Never fall back to a hardcoded weak admin password or silently accept an unset secret key.
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD") or ""
+SECRET_KEY = os.getenv("SECRET_KEY") or ""
+if not ADMIN_PASSWORD:
+    logging.critical("SECURITY: ADMIN_PASSWORD environment variable is NOT set. Admin login is disabled (fail-closed).")
 if not SECRET_KEY:
     SECRET_KEY = secrets.token_hex(32)
-    logging.warning("SECURITY: SECRET_KEY env var not set. Generated ephemeral session key.")
+    logging.critical("SECURITY: SECRET_KEY environment variable is NOT set. Using ephemeral key — set SECRET_KEY for multi-worker/persistent sessions!")
+
+
+def is_allowed_origin(origin: str) -> bool:
+    return _is_allowed_origin(origin, ALLOWED_ORIGINS, IS_PROD)
 
 
 
@@ -198,20 +216,10 @@ import asyncio
 
 async def cleanup_rate_limits():
     while True:
-        await asyncio.sleep(600)  # Cleanup every 10 minutes
-        current_time = time.time()
-        keys_to_delete = []
-        for key, timestamps in list(rate_limit_store.items()):
-            valid_timestamps = [t for t in timestamps if current_time - t < 3600]
-            if not valid_timestamps:
-                keys_to_delete.append(key)
-            else:
-                rate_limit_store[key] = valid_timestamps
-        for key in keys_to_delete:
-            rate_limit_store.pop(key, None)
+        await asyncio.sleep(600)
+        state_store.prune()
 
 def check_rate_limit(request: Request, limit: int, window: int, scope: str):
-    # Extract real client IP from reverse proxy headers (Render, Vercel, Cloudflare, Nginx)
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         client_ip = forwarded.split(",")[0].strip()
@@ -219,38 +227,15 @@ def check_rate_limit(request: Request, limit: int, window: int, scope: str):
         client_ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "127.0.0.1")
 
     key = f"rate_limit:{scope}:{client_ip}"
-
-    if len(rate_limit_store) > 10000:
-        # Prune expired entries instead of flushing all limits (prevents DoS reset)
-        now_prune = time.time()
-        for k in list(rate_limit_store.keys()):
-            kept = [t for t in rate_limit_store[k] if now_prune - t < 3600]
-            if not kept:
-                rate_limit_store.pop(k, None)
-            else:
-                rate_limit_store[k] = kept
-        if len(rate_limit_store) > 10000:
-            for k in list(rate_limit_store.keys())[:2000]:
-                rate_limit_store.pop(k, None)
-
-    current_time = time.time()
-
-    if key not in rate_limit_store:
-        rate_limit_store[key] = []
-
-    rate_limit_store[key] = [t for t in rate_limit_store[key] if current_time - t < window]
-
-    if len(rate_limit_store[key]) >= limit:
+    if not state_store.check_and_record(key, limit=limit, window_seconds=window):
         raise HTTPException(status_code=429, detail="Too many requests. Please slow down.")
-
-    rate_limit_store[key].append(current_time)
 
 
 
 def verify_admin_password(password: str) -> bool:
-    if not password:
+    if not ADMIN_PASSWORD or not password:
         return False
-    return hmac.compare_digest(password.strip(), ADMIN_PASSWORD.strip())
+    return hmac.compare_digest(password.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8"))
 
 
 
@@ -300,16 +285,18 @@ def hash_pin(pin: str) -> str:
 
 
 def verify_pin(pin: str, hashed_pin: str) -> bool:
-
+    if not pin or not hashed_pin:
+        return False
     try:
-
         return bcrypt.checkpw(pin.encode(), hashed_pin.encode())
-
     except ValueError:
+        # Constant-time fallback for legacy SHA-256 hashes during migration
+        digest = hashlib.sha256(pin.encode()).hexdigest()
+        return hmac.compare_digest(digest, str(hashed_pin))
 
-        # Fallback for old SHA-256 hashes during migration
 
-        return hashlib.sha256(pin.encode()).hexdigest() == hashed_pin
+def _is_legacy_sha256(hashed_pin: str) -> bool:
+    return bool(hashed_pin) and not str(hashed_pin).startswith("$2")
 
 
 
@@ -324,10 +311,11 @@ def get_current_customer(credentials: HTTPAuthorizationCredentials = Depends(sec
             raise HTTPException(status_code=403, detail="Not a customer")
 
         phone = payload.get("phone")
-        if phone and "tv" in payload:
-            cust = get_customer(phone)
-            if not cust or int(cust.get("token_version") or 0) != int(payload.get("tv") or 0):
-                raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+        if not phone:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        cust = get_customer(phone)
+        if not cust or int(cust.get("token_version") or 0) != int(payload.get("tv", -1)):
+            raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
 
         return payload
 
@@ -350,11 +338,21 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
 
         payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
 
-        if payload.get("role") not in ("customer", "admin"):
+        role = payload.get("role")
+        if role not in ("customer", "admin"):
 
             raise HTTPException(status_code=403, detail="Unauthorized role")
 
+        if role == "customer":
+            phone = payload.get("phone")
+            cust = get_customer(phone) if phone else None
+            if not cust or int(cust.get("token_version") or 0) != int(payload.get("tv", -1)):
+                raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+
         return payload
+
+    except HTTPException:
+        raise
 
     except jwt.ExpiredSignatureError:
 
@@ -388,31 +386,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-
     title="KGS Grain Store API",
-
     version="3.0.0",
-
     lifespan=lifespan,
-
+    docs_url=None if IS_PROD else "/docs",
+    redoc_url=None if IS_PROD else "/redoc",
+    openapi_url=None if IS_PROD else "/openapi.json",
 )
-
-
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://ketanstores.in",
-        "https://www.ketanstores.in",
-        "https://kgs-store.vercel.app",
-        "https://kgs-store-admin.vercel.app",
-        "http://localhost:5173",
-        "http://localhost:3000"
-    ],
-    allow_origin_regex=r"https://kgs-store(-[a-z0-9-]+)?\.vercel\.app|https://.*\.ketanstores\.in|http://localhost:\d+",
+    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+" if not IS_PROD else None,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Requested-With"],
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -423,17 +411,20 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), payment=(), usb=()"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    # Content-Security-Policy: Allow self, firebase, and Supabase
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.firebaseapp.com https://*.googleapis.com; "
+        "script-src 'self' https://*.googleapis.com; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "img-src 'self' data: https://*.supabase.co https://*.googleusercontent.com; "
         "font-src 'self' https://fonts.gstatic.com; "
-        "connect-src 'self' https://*.supabase.co https://*.googleapis.com wss://*;"
+        "connect-src 'self' https://*.supabase.co https://*.googleapis.com wss://*; "
+        "frame-ancestors 'none'; base-uri 'self'; object-src 'none';"
     )
+    if request.url.path.startswith(("/api/auth/", "/api/orders", "/api/admin/")):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -458,10 +449,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     logging.exception(f"Unhandled exception on {request.method} {request.url.path}: {exc}")
     headers = {}
     origin = request.headers.get("origin") or ""
-    if origin and re.fullmatch(
-        r"https://(www\.)?ketanstores\.in|https://kgs-store(-[a-z0-9-]+)?\.vercel\.app|https://.*\.ketanstores\.in|http://localhost:\d+",
-        origin,
-    ):
+    if is_allowed_origin(origin):
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
         headers["Vary"] = "Origin"
@@ -499,21 +487,12 @@ _products_cache = {
 PRODUCTS_CACHE_TTL = 300  # 5 minutes cache TTL
 
 def get_cached_products():
-    current_time = time.time()
-    if _products_cache["all_products"] is not None and (current_time - _products_cache["timestamp"] < PRODUCTS_CACHE_TTL):
-        print("DEBUG: Serving products from memory cache")
-        return _products_cache["all_products"]
-    
-    products = get_all_products()
-    _products_cache["all_products"] = products
-    _products_cache["timestamp"] = current_time
-    print("DEBUG: Products memory cache populated")
-    return products
+    # Single source of truth in database.py (eliminates dual-cache desync)
+    return get_all_products()
 
 def invalidate_products_cache():
-    _products_cache["all_products"] = None
-    _products_cache["timestamp"] = 0.0
-    print("DEBUG: Products memory cache invalidated")
+    from database import _invalidate_products_cache as _db_invalidate
+    _db_invalidate()
 
 @app.get("/api/products", response_model=List[ProductOut])
 def list_products(request: Request):
@@ -527,22 +506,6 @@ def admin_list_products(request: Request, admin: dict = Depends(get_current_admi
     check_rate_limit(request, limit=120, window=60, scope="admin-products")
     return get_cached_products()
 
-
-
-def _get_store_config() -> dict:
-    raw_pins = os.getenv("SERVICEABLE_PINCODES", "421202,421201,421203")
-    pincodes = [p.strip() for p in raw_pins.split(",") if re.fullmatch(r"\d{6}", p.strip())]
-    raw_slots = os.getenv("DELIVERY_SLOTS", "09:00-12:00,13:00-17:00,17:30-21:00")
-    slots = [s.strip() for s in raw_slots.split(",") if s.strip()]
-    free_threshold = float(os.getenv("FREE_DELIVERY_THRESHOLD", "1000"))
-    delivery_fee = float(os.getenv("DELIVERY_FEE", "40"))
-    return {
-        "serviceable_pincodes": pincodes or ["421202", "421201", "421203"],
-        "delivery_slots": slots or ["09:00-12:00", "13:00-17:00", "17:30-21:00"],
-        "free_delivery_threshold": free_threshold,
-        "delivery_fee": delivery_fee,
-        "store_hours": "9:00 AM – 10:00 PM (Mon–Sun)",
-    }
 
 
 def is_pincode_serviceable(pincode: str, allowed: List[str]) -> bool:
@@ -582,8 +545,7 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
         cancels = json.loads(db_cust.get("cancel_timestamps", "[]"))
 
-    except:
-
+    except Exception:
         cancels = []
 
         
@@ -705,7 +667,7 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
             saved_pin = str(saved_addr.get("pincode") or "").strip() if isinstance(saved_addr, dict) else ""
         except Exception:
             saved_pin = ""
-        if saved_pin and not is_pincode_serviceable(saved_pin, cfg["serviceable_pincodes"]):
+        if not saved_pin or not is_pincode_serviceable(saved_pin, cfg["serviceable_pincodes"]):
             allowed_str = ", ".join(cfg["serviceable_pincodes"])
             raise HTTPException(
                 status_code=400,
@@ -714,22 +676,27 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
     safe_slot = order.delivery_slot.strip() if order.delivery_slot else None
     if safe_slot and safe_slot not in cfg["delivery_slots"]:
-        safe_slot = None
+        raise HTTPException(status_code=400, detail="Invalid delivery slot selected.")
 
-    token, delivery_otp = await asyncio.to_thread(
-        create_order,
-        phone,
-        validated_items,
-        calculated_total,
-        order.delivery_type,
-        order.delivery_time,
-        address_str,
-        order.payment_method,
-        order.substitution_pref,
-        safe_slot,
-        order.delivery_note,
-        order.customer_gstin,
-    )
+    idempotency_key = request.headers.get("idempotency-key")
+    try:
+        token, delivery_otp = await asyncio.to_thread(
+            create_order,
+            phone,
+            validated_items,
+            calculated_total,
+            order.delivery_type,
+            order.delivery_time,
+            address_str,
+            order.payment_method,
+            order.substitution_pref,
+            safe_slot,
+            order.delivery_note,
+            order.customer_gstin,
+            idempotency_key,
+        )
+    except ValueError as stock_err:
+        raise HTTPException(status_code=409, detail=str(stock_err))
 
     response = {
         "token": token,
@@ -770,13 +737,19 @@ async def submit_payment_ref(order_token: str, body: PaymentRefUpdate, request: 
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     if order.get("phone") != customer_token.get("phone"):
-        raise HTTPException(status_code=403, detail="Unauthorized")
+        raise HTTPException(status_code=404, detail="Order not found")
     if order.get("payment_method") != "upi":
         raise HTTPException(status_code=400, detail="Payment reference is only applicable for UPI orders")
+    if order.get("payment_status") in ("paid", "rejected"):
+        raise HTTPException(status_code=400, detail="Payment reference can no longer be updated for this order")
     if order.get("status") in ("Cancelled", "Delivered"):
         raise HTTPException(status_code=400, detail=f"Cannot update payment reference on a {order.get('status')} order")
-    ok = await asyncio.to_thread(update_order_payment_ref, order_token, body.payment_ref)
-    if not ok:
+    ref_status = await asyncio.to_thread(update_order_payment_ref, order_token, body.payment_ref)
+    if ref_status == "duplicate":
+        raise HTTPException(status_code=409, detail="This UPI reference number has already been used on another order")
+    if ref_status == "locked":
+        raise HTTPException(status_code=400, detail="Payment reference can no longer be updated for this order")
+    if ref_status != "ok":
         raise HTTPException(status_code=500, detail="Failed to save payment reference")
     clean_ref = body.payment_ref.strip().upper()
     await manager.broadcast("admin", {"type": "payment_ref_submitted", "token": order_token, "payment_ref": clean_ref})
@@ -794,12 +767,14 @@ async def confirm_payment(order_token: str, request: Request, admin_token: dict 
         raise HTTPException(status_code=400, detail="Payment already confirmed for this order")
     if order.get("status") in ("Cancelled", "Delivered"):
         raise HTTPException(status_code=400, detail=f"Cannot confirm payment on a {order.get('status')} order")
-    plain_otp = await asyncio.to_thread(confirm_payment_and_generate_otp, order_token)
-    if plain_otp is None and order.get("delivery_type") == "delivery":
-        raise HTTPException(status_code=409, detail="Order could not be confirmed (status changed).")
+    ok, plain_otp = await asyncio.to_thread(confirm_payment_and_generate_otp, order_token)
+    if not ok:
+        raise HTTPException(status_code=409, detail="Order could not be confirmed (status or payment method changed).")
     logging.info(f"ADMIN_ACTION: Payment confirmed for order {order_token} by admin")
     await asyncio.to_thread(log_admin_audit, "confirm_payment", "order", order_token, {"total": order.get("total")})
-    await manager.broadcast_all({"type": "status_update", "token": order_token, "status": "Ready for Pickup"})
+    ws_msg = {"type": "status_update", "token": order_token, "status": "Ready for Pickup"}
+    await manager.broadcast("admin", ws_msg)
+    await manager.send_to_customer(order.get("phone"), ws_msg)
     return {"message": "Payment confirmed. Order moved to Ready for Pickup.", "otp_generated": plain_otp is not None}
 
 
@@ -823,7 +798,9 @@ async def reject_payment(order_token: str, request: Request, admin: dict = Depen
     
     logging.warning(f"ADMIN_ACTION: Payment REJECTED for order {order_token} by admin")
     await asyncio.to_thread(log_admin_audit, "reject_payment", "order", order_token, {"total": order.get("total")})
-    await manager.broadcast_all({"type": "payment_rejected", "token": order_token})
+    ws_msg = {"type": "payment_rejected", "token": order_token}
+    await manager.broadcast("admin", ws_msg)
+    await manager.send_to_customer(order.get("phone"), ws_msg)
     return {"message": "Payment marked as rejected. Customer will be notified."}
 
 
@@ -865,7 +842,8 @@ def admin_reset_customer_pin(phone: str, body: AdminResetPinRequest, request: Re
         raise HTTPException(status_code=404, detail="Customer not found")
         
     hashed_pin = hash_pin(body.new_pin)
-    create_or_update_customer(phone=cleaned_phone, pin_hash=hashed_pin)
+    create_or_update_customer(phone=cleaned_phone, pin_hash=hashed_pin, bump_token_version=True)
+    log_admin_audit("admin_reset_pin", "customer", cleaned_phone[-4:].rjust(10, "*"), {})
     return {"message": "Customer PIN reset successfully"}
 
 
@@ -905,9 +883,10 @@ def api_get_buy_again(limit: int = 12, customer_token: dict = Depends(get_curren
     for pid, count in ranked:
         prod = live_map.get(pid)
         if prod and prod.get("is_visible", True) is not False and prod.get("in_stock", True) is not False:
-            item = dict(prod)
-            item["times_ordered"] = count
-            result.append(item)
+            # Never leak wholesale cost_price — project via ProductOut
+            safe_item = ProductOut(**prod).model_dump()
+            safe_item["times_ordered"] = count
+            result.append(safe_item)
         if len(result) >= max(1, min(int(limit or 12), 24)):
             break
     return {"items": result}
@@ -963,43 +942,30 @@ async def cancel_customer_order(token: str, request: Request, customer_token: di
 
         
 
-    updated = await asyncio.to_thread(update_order_status, token, "Cancelled")
+    updated = await asyncio.to_thread(update_order_status, token, "Cancelled", "Processing")
 
     if not updated:
+        raise HTTPException(status_code=409, detail="Order could not be cancelled (status changed).")
 
-        raise HTTPException(status_code=500, detail="Failed to cancel order")
-
-        
+    # Restore reserved/decremented stock atomically
+    await asyncio.to_thread(restore_order_stock, token)
 
     db_cust = await asyncio.to_thread(get_customer, phone)
 
     try:
-
         cancels = json.loads(db_cust.get("cancel_timestamps", "[]"))
-
-    except:
-
+    except Exception:
         cancels = []
 
-        
-
     now = datetime.now()
-
     cancels.append(now.isoformat())
-
-    
-
     one_hour_ago = now - timedelta(hours=1)
-
     recent_cancels = [c for c in cancels if datetime.fromisoformat(c) > one_hour_ago]
-
-    
-
     await asyncio.to_thread(update_customer_cancels, phone, json.dumps(recent_cancels))
 
-    
-
-    await manager.broadcast_all({"type": "status_update", "token": token, "status": "Cancelled"})
+    ws_msg = {"type": "status_update", "token": token, "status": "Cancelled"}
+    await manager.broadcast("admin", ws_msg)
+    await manager.send_to_customer(phone, ws_msg)
 
     
 
@@ -1030,8 +996,8 @@ async def update_status(token: str, body: OrderStatusUpdate, request: Request, a
         raise HTTPException(status_code=404, detail="Order not found")
 
     ALLOWED_TRANSITIONS = {
-        "Processing": {"Ready for Pickup", "Delivered", "Cancelled"},
-        "Ready for Pickup": {"Processing", "Delivered", "Cancelled"},
+        "Processing": {"Ready for Pickup", "Cancelled"},
+        "Ready for Pickup": {"Delivered", "Cancelled"},
         "Delivered": set(),
         "Cancelled": set(),
     }
@@ -1039,24 +1005,36 @@ async def update_status(token: str, body: OrderStatusUpdate, request: Request, a
     if body.status != current_status and body.status not in ALLOWED_TRANSITIONS.get(current_status, set()):
         raise HTTPException(status_code=400, detail=f"Cannot transition order from '{current_status}' to '{body.status}'.")
 
+    # Never allow unpaid/rejected UPI orders to be fulfilled (pickup OR delivery)
+    if body.status in ("Ready for Pickup", "Delivered") and order.get("payment_method") == "upi" and order.get("payment_status") != "paid":
+        raise HTTPException(status_code=400, detail="UPI payment must be confirmed before marking this order ready or delivered.")
+
     if body.status == "Delivered":
         if order["delivery_type"] == "delivery":
+            if int(order.get("otp_attempts") or 0) >= 5:
+                raise HTTPException(status_code=423, detail="Delivery OTP locked after 5 failed attempts. Verify manually and reset.")
             expected_otp = str(order.get("delivery_otp") or "")
             provided_otp = str(body.otp or "")
             if not expected_otp or not hmac.compare_digest(provided_otp, expected_otp):
-                raise HTTPException(status_code=400, detail="Invalid Delivery OTP")
+                attempts = await asyncio.to_thread(increment_otp_attempts, token)
+                remaining = max(0, 5 - attempts)
+                raise HTTPException(status_code=400, detail=f"Invalid Delivery OTP ({remaining} attempts remaining)")
 
-        updated = await asyncio.to_thread(mark_delivered, token)
+        updated = await asyncio.to_thread(mark_delivered, token, current_status)
         logging.info(f"ADMIN_ACTION: Order {token} marked DELIVERED by admin")
     else:
-        updated = await asyncio.to_thread(update_order_status, token, body.status)
+        updated = await asyncio.to_thread(update_order_status, token, body.status, current_status)
+        if updated and body.status == "Cancelled":
+            await asyncio.to_thread(restore_order_stock, token)
         logging.info(f"ADMIN_ACTION: Order {token} status changed to {body.status} by admin")
 
+    if not updated:
+        raise HTTPException(status_code=409, detail="Order status changed concurrently. Please refresh.")
 
-
-    if not updated: raise HTTPException(status_code=404, detail="Update failed")
-
-    await manager.broadcast_all({"type": "status_update", "token": token, "status": body.status})
+    await asyncio.to_thread(log_admin_audit, "update_order_status", "order", token, {"from": current_status, "to": body.status})
+    ws_msg = {"type": "status_update", "token": token, "status": body.status}
+    await manager.broadcast("admin", ws_msg)
+    await manager.send_to_customer(order.get("phone"), ws_msg)
 
     return {"token": token, "status": body.status}
 
@@ -1109,10 +1087,16 @@ def admin_add_product(body: ProductCreate, admin: dict = Depends(get_current_adm
     )
 
     if product_id is None:
-
         raise HTTPException(status_code=500, detail="Failed to add product")
 
+    if body.stock_qty is not None or body.low_stock_threshold != 5:
+        update_product(product_id, {
+            "stock_qty": body.stock_qty,
+            "low_stock_threshold": body.low_stock_threshold,
+        })
+
     invalidate_products_cache()
+    log_admin_audit("add_product", "product", str(product_id), {"name": body.name, "price": body.price})
 
     return {"id": product_id, "message": "Product added successfully"}
 
@@ -1122,30 +1106,21 @@ def admin_add_product(body: ProductCreate, admin: dict = Depends(get_current_adm
 
 def admin_update_product(product_id: int, body: ProductUpdate, admin: dict = Depends(get_current_admin)):
 
-    print(f"DEBUG: Updating product {product_id} with data: {body.model_dump(exclude_unset=True)}")
-
     updates = body.model_dump(exclude_unset=True)
 
     if not updates:
 
         raise HTTPException(status_code=400, detail="No update data provided")
 
-    
-
     success = update_product(product_id, updates)
 
     if not success:
 
-        print(f"DEBUG: Update failed for product {product_id}. Either ID doesn't exist or no rows changed.")
-
         raise HTTPException(status_code=404, detail="Product not found or update failed")
 
-    
-
     invalidate_products_cache()
-    log_admin_audit("update_product", "product", str(product_id), updates)
-
-    print(f"DEBUG: Product {product_id} updated successfully!")
+    safe_audit = {k: v for k, v in updates.items() if k != "cost_price"}
+    log_admin_audit("update_product", "product", str(product_id), safe_audit)
 
     return {"message": "Product updated successfully"}
 
@@ -1232,6 +1207,11 @@ def update_profile(body: ProfileUpdateRequest, request: Request, customer: dict 
     if security_question or body.security_answer:
         if not security_question or not body.security_answer:
             raise HTTPException(status_code=400, detail="Both security question and answer must be provided to update security details")
+        if not body.current_pin:
+            raise HTTPException(status_code=400, detail="Current PIN is required to update security question and answer")
+        db_cust = get_customer(phone)
+        if not db_cust or not verify_pin(body.current_pin, db_cust.get("pin_hash")):
+            raise HTTPException(status_code=401, detail="Incorrect current PIN")
         ans_normalized = body.security_answer.strip().lower()
         security_answer_hash = hash_pin(ans_normalized)
 
@@ -1290,7 +1270,7 @@ def signup(body: SignupRequest, request: Request):
         security_answer_hash=security_answer_hash
     )
     
-    token = create_access_token({"role": "customer", "phone": body.phone}, timedelta(days=7))
+    token = create_access_token({"role": "customer", "phone": body.phone, "tv": 0}, timedelta(days=7))
     return {
         "verified": True,
         "phone": body.phone,
@@ -1336,13 +1316,13 @@ def login(body: LoginRequest, request: Request):
             detail=f"Account temporarily locked due to too many failed attempts. Try again in {minutes_left} minutes."
         )
 
-    if not verify_pin(body.pin, customer["pin_hash"]):
+    if not verify_pin(body.pin, customer.get("pin_hash")):
         logging.warning(f"FAILED_LOGIN: Attempt on phone {customer['phone'][-4:].rjust(10, '*')}")
-        
-        # Track failed attempts
-        lock_info = failed_login_attempts.get(phone, {"attempts": 0, "locked_until": 0})
+
+        lock_info = failed_login_attempts.get(phone, {"attempts": 0, "locked_until": 0, "last_attempt": 0})
         lock_info["attempts"] += 1
-        
+        lock_info["last_attempt"] = now
+
         if lock_info["attempts"] >= 5:
             lock_info["locked_until"] = now + 900  # 15 minutes lockout
             failed_login_attempts[phone] = lock_info
@@ -1356,6 +1336,13 @@ def login(body: LoginRequest, request: Request):
                 status_code=401,
                 detail="Invalid phone number/email or PIN"
             )
+
+    # Auto-upgrade legacy unsalted SHA-256 PIN hashes to bcrypt on successful login
+    if _is_legacy_sha256(customer.get("pin_hash")):
+        try:
+            create_or_update_customer(phone=phone, pin_hash=hash_pin(body.pin))
+        except Exception:
+            logging.warning(f"Could not upgrade legacy PIN hash for {phone[-4:].rjust(10, '*')}")
 
     # Clear lockout on success
     failed_login_attempts.pop(phone, None)
@@ -1424,7 +1411,10 @@ def forgot_pin_verify(body: ForgotPinVerifyRequest, request: Request):
         raise HTTPException(status_code=401, detail="Invalid phone number or answer")
         
     failed_login_attempts.pop(lock_key, None)
-    reset_token = create_access_token({"role": "reset", "phone": customer["phone"]}, timedelta(minutes=15))
+    reset_token = create_access_token(
+        {"role": "reset", "phone": customer["phone"], "tv": int(customer.get("token_version") or 0)},
+        timedelta(minutes=15),
+    )
     return {
         "verified": True,
         "name": customer.get("name", "User"),
@@ -1477,10 +1467,11 @@ def reset_pin(body: ResetPinRequest, request: Request):
         db_cust = get_customer(phone)
 
         if not db_cust:
-
             raise HTTPException(status_code=404, detail="Customer not found")
 
-            
+        # Enforce single-use reset token via token_version check
+        if int(db_cust.get("token_version") or 0) != int(payload.get("tv", -1)):
+            raise HTTPException(status_code=400, detail="Reset token has already been used or invalidated")
 
         new_pin_hash = hash_pin(body.new_pin)
 
@@ -1507,9 +1498,10 @@ async def websocket_endpoint(websocket: WebSocket, channel: str):
         await websocket.close(code=4000)
         return
 
+    customer_phone = None
+    token = websocket.query_params.get("token", "")
     # Require valid admin JWT on /ws/admin
     if channel == "admin":
-        token = websocket.query_params.get("token", "")
         try:
             payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
             if payload.get("role") != "admin":
@@ -1518,11 +1510,22 @@ async def websocket_endpoint(websocket: WebSocket, channel: str):
         except jwt.PyJWTError:
             await websocket.close(code=1008)
             return
+    elif token:
+        # Optional customer auth: binds socket to customer's own order updates
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            if payload.get("role") == "customer" and payload.get("phone"):
+                customer_phone = payload.get("phone")
+        except jwt.PyJWTError:
+            customer_phone = None
 
-    await manager.connect(websocket, channel)
+    await manager.connect(websocket, channel, phone=customer_phone)
     try:
         while True:
-            await websocket.receive_text()
+            msg = await websocket.receive_text()
+            if len(msg) > 4096:
+                await websocket.close(code=1009)
+                break
     except WebSocketDisconnect:
         manager.disconnect(websocket, channel)
 
@@ -1548,7 +1551,7 @@ def health_check():
 
 
 
-@app.get("/api/favorites")
+@app.get("/api/favorites", response_model=List[ProductOut])
 
 def list_favorites(request: Request, customer: dict = Depends(get_current_customer)):
 
@@ -1558,9 +1561,7 @@ def list_favorites(request: Request, customer: dict = Depends(get_current_custom
 
     favorite_ids = get_favorites(phone)
 
-    # Enrich with full product data
-
-    all_prods = {p['id']: p for p in get_all_products()}
+    all_prods = {p['id']: p for p in get_all_products() if p.get("is_visible", True)}
 
     result = [all_prods[fid] for fid in favorite_ids if fid in all_prods]
 
@@ -1598,7 +1599,7 @@ def toggle_favorite(product_id: int, request: Request, customer: dict = Depends(
 
 
 
-@app.get("/api/recommendations")
+@app.get("/api/recommendations", response_model=List[ProductOut])
 
 def get_recommendations(request: Request, customer: dict = Depends(get_current_customer)):
 
@@ -1612,7 +1613,7 @@ def get_recommendations(request: Request, customer: dict = Depends(get_current_c
 
 
 
-@app.get("/api/trending")
+@app.get("/api/trending", response_model=List[ProductOut])
 
 def get_trending(request: Request):
 
@@ -1965,7 +1966,8 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
         except Exception:
             orders = []
 
-    plan = plan_jarvis_action(
+    plan = await asyncio.to_thread(
+        plan_jarvis_action,
         command_text=body.command,
         products=products,
         official_categories=official_cats,
@@ -1997,12 +1999,7 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             return {"status": "no_undo", "reply": msg, "language": lang}
         invalidate_products_cache()
         reverted_ids = reverted.get("reverted_product_ids", [])
-        await manager.broadcast_all({
-            "type": "products_updated",
-            "source": "jarvis_undo",
-            "product_ids": reverted_ids,
-            "summary": f"Reverted: {reverted.get('summary', '')}",
-        })
+        await _broadcast_catalog_update("jarvis_undo", reverted_ids, f"Reverted: {reverted.get('summary', '')}")
         msg = (
             f"Wapas pehle jaisa kar diya! ({reverted.get('summary', '')})"
             if hi else
@@ -2026,12 +2023,7 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             if reverted:
                 invalidate_products_cache()
                 reverted_ids = reverted.get("reverted_product_ids", [])
-                await manager.broadcast_all({
-                    "type": "products_updated",
-                    "source": "jarvis_undo",
-                    "product_ids": reverted_ids,
-                    "summary": f"Reverted wrong match: {reverted.get('summary', '')}",
-                })
+                await _broadcast_catalog_update("jarvis_undo", reverted_ids, f"Reverted wrong match: {reverted.get('summary', '')}")
         alts = body.last_alternatives or []
         if alts:
             msg = (
@@ -2071,6 +2063,8 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             )
             return {"status": "unknown", "reply": msg, "language": lang, "alternatives": alts}
         chosen = alts[idx - 1]
+        if not isinstance(chosen, dict) or "id" not in chosen:
+            return {"status": "unknown", "reply": "Invalid selection.", "language": lang}
         chosen_id = int(chosen["id"])
         orig_cmd = body.last_command or ""
         if not orig_cmd:
@@ -2094,12 +2088,7 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
             if log:
                 invalidate_products_cache()
                 updated_ids = [int(c["product_id"]) for c in re_plan["changes"]]
-                await manager.broadcast_all({
-                    "type": "products_updated",
-                    "source": "jarvis",
-                    "product_ids": updated_ids,
-                    "summary": re_plan.get("summary", ""),
-                })
+                await _broadcast_catalog_update("jarvis", updated_ids, re_plan.get("summary", ""))
                 return {
                     "status": "applied",
                     "language": lang,
@@ -2123,22 +2112,23 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
     # 4. Confirm safety-paused batch ("yes" / "haan" / "pakka")
     if status == "confirm":
         if body.pending_changes:
-            log = apply_jarvis_batch(
+            safe_pending = _sanitize_jarvis_changes(body.pending_changes)
+            if not safe_pending:
+                msg = "Confirm karne ke liye koi valid pending change nahi hai." if hi else "No valid pending changes waiting for confirmation."
+                return {"status": "ack", "reply": msg, "language": lang}
+            log = await asyncio.to_thread(
+                apply_jarvis_batch,
                 command_text=body.pending_command or body.command,
                 language=lang,
                 action_type=body.pending_action_type or "price_change",
-                summary=body.pending_summary or f"Updated {len(body.pending_changes)} products",
-                changes=body.pending_changes,
+                summary=body.pending_summary or f"Updated {len(safe_pending)} products",
+                changes=safe_pending,
             )
             if log:
                 invalidate_products_cache()
-                updated_ids = [int(c["product_id"]) for c in body.pending_changes]
-                await manager.broadcast_all({
-                    "type": "products_updated",
-                    "source": "jarvis",
-                    "product_ids": updated_ids,
-                    "summary": log["summary"],
-                })
+                updated_ids = [int(c["product_id"]) for c in log.get("changes", [])]
+                await asyncio.to_thread(log_admin_audit, "jarvis_confirm", "product_batch", str(log.get("id", "")), {"count": len(updated_ids), "summary": log["summary"]})
+                await _broadcast_catalog_update("jarvis", updated_ids, log["summary"])
                 msg = (
                     f"Pakka! {len(updated_ids)} products update kar diye. Galat ho to boliye 'undo'."
                     if hi else
@@ -2150,7 +2140,7 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
                     "log": log,
                     "summary": log["summary"],
                     "reply": msg,
-                    "changes": body.pending_changes,
+                    "changes": log.get("changes", safe_pending),
                     "updated_product_ids": updated_ids,
                     "alternatives": [],
                 }
@@ -2177,12 +2167,7 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
                 raise HTTPException(status_code=500, detail="Failed to apply changes to database")
             invalidate_products_cache()
             updated_ids = [int(c["product_id"]) for c in plan["changes"]]
-            await manager.broadcast_all({
-                "type": "products_updated",
-                "source": "jarvis",
-                "product_ids": updated_ids,
-                "summary": plan.get("summary", ""),
-            })
+            await _broadcast_catalog_update("jarvis", updated_ids, plan.get("summary", ""))
             return {
                 "status": "applied",
                 "language": lang,
@@ -2251,26 +2236,61 @@ async def api_jarvis_command(body: JarvisCommandRequest, request: Request, admin
     }
 
 
+def _sanitize_jarvis_changes(changes: list) -> list:
+    """Validate every client-supplied Jarvis diff field through ProductUpdate."""
+    sanitized = []
+    for ch in changes or []:
+        if not isinstance(ch, dict) or "product_id" not in ch or not isinstance(ch.get("after"), dict):
+            continue
+        try:
+            pid = int(ch["product_id"])
+            if pid <= 0:
+                continue
+            validated = ProductUpdate(**ch["after"]).model_dump(exclude_unset=True)
+            if not validated:
+                continue
+            sanitized.append({
+                "product_id": pid,
+                "product_name": str(ch.get("product_name", ""))[:100],
+                "unit": str(ch.get("unit", ""))[:20],
+                "after": validated,
+            })
+        except Exception as val_err:
+            raise HTTPException(status_code=422, detail=f"Invalid Jarvis change for product {ch.get('product_id')}: {val_err}")
+    return sanitized
+
+
+async def _broadcast_catalog_update(source: str, product_ids: list, summary: str):
+    """Send detailed summary only to admin; send minimal refresh ping to public customers."""
+    await manager.broadcast("admin", {
+        "type": "products_updated",
+        "source": source,
+        "product_ids": product_ids,
+        "summary": summary,
+    })
+    await manager.broadcast("customer", {"type": "products_updated"})
+
+
 @app.post("/api/admin/jarvis/apply")
 async def api_jarvis_apply(body: JarvisApplyRequest, admin: dict = Depends(get_current_admin)):
-    """Apply an explicit confirmed list of product diffs from Jarvis UI."""
-    log = apply_jarvis_batch(
+    """Apply an explicit confirmed list of product diffs from Jarvis UI (server-validated)."""
+    safe_changes = _sanitize_jarvis_changes(body.changes)
+    if not safe_changes:
+        raise HTTPException(status_code=400, detail="No valid changes to apply")
+    log = await asyncio.to_thread(
+        apply_jarvis_batch,
         command_text=body.command_text,
         language=body.language,
         action_type=body.action_type,
-        summary=body.summary or f"Updated {len(body.changes)} products",
-        changes=body.changes,
+        summary=body.summary or f"Updated {len(safe_changes)} products",
+        changes=safe_changes,
     )
     if not log:
         raise HTTPException(status_code=400, detail="No valid changes to apply")
     invalidate_products_cache()
     updated_ids = [int(c["product_id"]) for c in log.get("changes", [])]
-    await manager.broadcast_all({
-        "type": "products_updated",
-        "source": "jarvis",
-        "product_ids": updated_ids,
-        "summary": log["summary"],
-    })
+    await asyncio.to_thread(log_admin_audit, "jarvis_apply", "product_batch", str(log.get("id", "")), {"count": len(updated_ids), "summary": log["summary"]})
+    await _broadcast_catalog_update("jarvis", updated_ids, log["summary"])
     return {
         "status": "applied",
         "log": log,
@@ -2288,12 +2308,7 @@ async def api_jarvis_undo(body: JarvisUndoRequest, admin: dict = Depends(get_cur
         raise HTTPException(status_code=404, detail="No applied Jarvis action found to undo")
     invalidate_products_cache()
     reverted_ids = reverted.get("reverted_product_ids", [])
-    await manager.broadcast_all({
-        "type": "products_updated",
-        "source": "jarvis_undo",
-        "product_ids": reverted_ids,
-        "summary": f"Reverted: {reverted.get('summary', '')}",
-    })
+    await _broadcast_catalog_update("jarvis_undo", reverted_ids, f"Reverted: {reverted.get('summary', '')}")
     return {
         "status": "undone",
         "log": reverted,

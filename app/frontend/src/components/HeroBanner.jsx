@@ -37,7 +37,7 @@ export default function HeroBanner() {
   const [current, setCurrent] = useState(0)
   const [paused, setPaused] = useState(false)
   const [direction, setDirection] = useState(1)
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [, setSearchParams] = useSearchParams()
   const touchStartX = useRef(null)
   const touchStartY = useRef(null)
 

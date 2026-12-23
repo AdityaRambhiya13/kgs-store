@@ -25,22 +25,21 @@ export function FavoritesProvider({ children }) {
     localStorage.setItem(LOCAL_KEY, JSON.stringify([...favorites]))
   }, [favorites])
 
-  // When user logs in, fetch server favorites and merge
+  // When user logs in, fetch server favorites and replace local set
   useEffect(() => {
-    if (user && !synced) {
-      getFavorites()
-        .then(products => {
-          const serverIds = new Set(products.map(p => p.id))
-          // REPLACE instead of merging to avoid seeing old user's favorites
-          setFavorites(serverIds)
-          setSynced(true)
-        })
-        .catch(() => setSynced(true))
-    }
-    if (!user) {
-      setFavorites(new Set()) // Clear local favorites on logout
-      setSynced(false)
-    }
+    if (!user || synced) return
+    let active = true
+    getFavorites()
+      .then(products => {
+        if (!active) return
+        const serverIds = new Set(products.map(p => p.id))
+        setFavorites(serverIds)
+        setSynced(true)
+      })
+      .catch(() => {
+        if (active) setSynced(true)
+      })
+    return () => { active = false }
   }, [user, synced])
 
   const toggleFavorite = useCallback(async (product) => {
@@ -80,6 +79,7 @@ export function FavoritesProvider({ children }) {
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useFavorites = () => {
   const ctx = useContext(FavoritesContext)
   if (!ctx) throw new Error('useFavorites must be used within FavoritesProvider')

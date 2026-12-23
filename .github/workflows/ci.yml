@@ -35,5 +35,9 @@ jobs:
           cache-dependency-path: app/frontend/package-lock.json
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+      - name: Lint frontend
+        run: npm run lint
+      - name: Dependency security audit (high/critical)
+        run: npm audit --omit=dev --audit-level=high
       - name: Build production bundle
         run: npm run build

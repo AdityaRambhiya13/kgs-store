@@ -86,8 +86,8 @@ export default function ConfirmPage() {
         }).catch(() => {})
     }, [])
 
-    const FREE_DELIVERY_THRESHOLD = Number(storeConfig.free_delivery_threshold || 1000)
-    const DELIVERY_FEE = Number(storeConfig.delivery_fee || 40)
+    const FREE_DELIVERY_THRESHOLD = Number(storeConfig.free_delivery_threshold ?? 1000)
+    const DELIVERY_FEE = Number(storeConfig.delivery_fee ?? 40)
 
     const isFreeDelivery = cartTotal >= FREE_DELIVERY_THRESHOLD
     const activeDeliveryFee = (deliveryType === 'delivery' && !isFreeDelivery) ? DELIVERY_FEE : 0
@@ -222,6 +222,11 @@ export default function ConfirmPage() {
                 setError(`Home delivery currently serves PINs: ${storeConfig.serviceable_pincodes.join(', ')}. Switch to free Store Pickup or message us on WhatsApp.`)
                 return
             }
+        }
+        const cleanGstin = customerGstin.trim().toUpperCase()
+        if (cleanGstin && !/^[0-9A-Z]{15}$/.test(cleanGstin)) {
+            setError('GSTIN must be exactly 15 alphanumeric characters (or leave blank).')
+            return
         }
         setConfirmDialogOpen(true)
     }

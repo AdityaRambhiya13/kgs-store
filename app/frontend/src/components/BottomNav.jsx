@@ -72,25 +72,21 @@ export default function BottomNav() {
   }
 
   return (
-    <nav className="bottom-nav" role="navigation" aria-label="Main navigation">
+    <nav className="bottom-nav" aria-label="Main navigation">
       {tabs.map(tab => {
         const active = isActive(tab)
         return (
           <motion.button
-            key={tab.id}
+            type="button"
+            key={tab.isCart ? `cart-${lastAddedAt}` : tab.id}
             id={`bottom-nav-${tab.id}`}
             className={`bottom-nav-tab${active ? ' active' : ''}${tab.isCart ? ' cart-tab' : ''}`}
             onClick={tab.action || (() => navigate(tab.path))}
             whileTap={{ scale: 0.88 }}
-            // Cart tab: bounce/shake on item add using lastAddedAt as re-mount key
-            {...(tab.isCart ? {
-              key: `cart-${lastAddedAt}`,
-              animate: lastAddedAt > 0
-                ? { scale: [1, 1.35, 0.88, 1.14, 1], rotate: [0, -10, 8, -4, 0] }
-                : {},
-              transition: { duration: 0.45, ease: 'easeOut' },
-            } : {})}
-            transition={{ duration: 0.15 }}
+            animate={tab.isCart && lastAddedAt > 0
+              ? { scale: [1, 1.35, 0.88, 1.14, 1], rotate: [0, -10, 8, -4, 0] }
+              : undefined}
+            transition={tab.isCart ? { duration: 0.45, ease: 'easeOut' } : { duration: 0.15 }}
             aria-label={tab.label}
             aria-current={active ? 'page' : undefined}
           >

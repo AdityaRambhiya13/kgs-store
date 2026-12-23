@@ -11,11 +11,12 @@ function RecommendationCard({ product, onDetailClick }) {
   const { cartItems, addToCart } = useCart()
   const { isFavorite, toggleFavorite } = useFavorites()
   const variants = product.variants ?? [product]
-  const minPrice = Math.min(...variants.map(v => v.price))
+  const minPrice = Math.min(...variants.map(v => Number(v.price || 0)))
   const mrp = getMRP(minPrice, product.id || 1, product.mrp)
   const cartItem = cartItems.find(item => item.id === product.id)
   const qtyInCart = cartItem?.quantity || 0
   const fav = isFavorite(product.id)
+  const isOutOfStock = product.in_stock === false
 
   return (
     <motion.div
@@ -44,6 +45,7 @@ function RecommendationCard({ product, onDetailClick }) {
           loading="lazy"
           onError={e => { e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjIwMCIgaGVpZ2h0PSIyMDAiIGZpbGw9IiNmM2Y0ZjYiLz48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZm9udC1mYW1pbHk9IkFyaWFsIiBmb250LXNpemU9IjgwIiBmaWxsPSIjOWNhM2FmIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0ibWlkZGxlIj4/PC90ZXh0Pjwvc3ZnPg==' }}
         />
+        {isOutOfStock && <div className="pc-out-of-stock-label">Item Unavailable</div>}
       </div>
 
       <div className="rec-body">
@@ -62,22 +64,24 @@ function RecommendationCard({ product, onDetailClick }) {
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.8 }}
               >
-                <button className="pc-step-btn" onClick={() => addToCart(product, -1)}>−</button>
+                <button type="button" className="pc-step-btn" aria-label={`Decrease quantity of ${product.base_name || product.name}`} onClick={() => addToCart(product, -1)}>−</button>
                 <span className="pc-step-count">{qtyInCart}</span>
-                <button className="pc-step-btn" onClick={() => addToCart(product, 1)}>+</button>
+                <button type="button" className="pc-step-btn" aria-label={`Increase quantity of ${product.base_name || product.name}`} disabled={isOutOfStock || qtyInCart >= 100} onClick={() => !isOutOfStock && addToCart(product, 1)}>+</button>
               </motion.div>
             ) : (
               <motion.button
                 key="add"
-                className="pc-add-btn"
+                type="button"
+                className={`pc-add-btn ${isOutOfStock ? 'disabled' : ''}`}
                 style={{ width: '100%', fontSize: '12px', padding: '6px 0' }}
-                onClick={() => addToCart(product, 1)}
-                whileTap={{ scale: 0.88 }}
+                disabled={isOutOfStock}
+                onClick={() => !isOutOfStock && addToCart(product, 1)}
+                whileTap={isOutOfStock ? {} : { scale: 0.88 }}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
               >
-                ADD
+                {isOutOfStock ? 'NA' : 'ADD'}
               </motion.button>
             )}
           </AnimatePresence>
@@ -95,36 +99,36 @@ export default function RecommendationsSection() {
   const [label, setLabel] = useState('🔥 Trending Now')
 
   useEffect(() => {
-    setLoading(true)
+    let active = true
     if (user) {
-      setLabel('✨ Just For You')
       getRecommendations()
         .then(data => {
-          const allRecs = Array.isArray(data) ? data : []
-          setProducts(allRecs)
+          if (!active) return
+          setLabel('✨ Just For You')
+          setProducts(Array.isArray(data) ? data : [])
           setLoading(false)
         })
         .catch(() => {
-          // Fallback to trending on auth failure
           getTrending()
             .then(data => {
+              if (!active) return
               setLabel('🔥 Trending Now')
-              const allTrending = Array.isArray(data) ? data : []
-              setProducts(allTrending)
+              setProducts(Array.isArray(data) ? data : [])
               setLoading(false)
             })
-            .catch(() => setLoading(false))
+            .catch(() => { if (active) setLoading(false) })
         })
     } else {
-      setLabel('🔥 Trending Now')
       getTrending()
         .then(data => {
-          const allTrending = Array.isArray(data) ? data : []
-          setProducts(allTrending)
+          if (!active) return
+          setLabel('🔥 Trending Now')
+          setProducts(Array.isArray(data) ? data : [])
           setLoading(false)
         })
-        .catch(() => setLoading(false))
+        .catch(() => { if (active) setLoading(false) })
     }
+    return () => { active = false }
   }, [user])
 
   if (loading) {

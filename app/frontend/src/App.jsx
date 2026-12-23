@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
-import { Routes, Route, useLocation, Navigate, useNavigate } from 'react-router-dom'
+import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react'
+import { Routes, Route, useLocation, Navigate, Link } from 'react-router-dom'
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
 import { useAuth } from './AuthContext'
 import { FavoritesProvider } from './FavoritesContext'
@@ -101,12 +101,65 @@ function isValidAdminToken(token) {
     const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
     const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '=')
     const payload = JSON.parse(atob(padded))
-    if (payload.role && payload.role !== 'admin') return false
+    if (payload.role !== 'admin') return false
     if (!payload.exp || payload.exp * 1000 <= Date.now()) return false
     return true
   } catch {
     return false
   }
+}
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { hasError: false }
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true }
+  }
+  componentDidCatch(error) {
+    console.error('UI ErrorBoundary caught:', error)
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <div style={{ maxWidth: 420, background: '#fff', borderRadius: 20, padding: 28, textAlign: 'center', border: '1px solid #e2e8f0' }}>
+            <h2 style={{ fontSize: 20, fontWeight: 800, marginBottom: 8 }}>Something went wrong</h2>
+            <p style={{ fontSize: 14, color: '#64748b', marginBottom: 18 }}>Please refresh the page to continue shopping.</p>
+            <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>Reload Page</button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+function ScrollToTop() {
+  const { pathname } = useLocation()
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+    const titles = {
+      '/confirm': 'Checkout — Ketan General Stores',
+      '/orders': 'My Orders — Ketan General Stores',
+      '/profile': 'My Profile — Ketan General Stores',
+      '/favorites': 'Favorites — Ketan General Stores',
+      '/lists': 'Monthly Baskets — Ketan General Stores',
+      '/login': 'Login — Ketan General Stores',
+      '/signup': 'Sign Up — Ketan General Stores',
+      '/forgot-pin': 'Forgot PIN — Ketan General Stores',
+      '/reset-pin': 'Reset PIN — Ketan General Stores',
+      '/pay/upi': 'UPI Payment — Ketan General Stores',
+      '/privacy': 'Privacy Policy — Ketan General Stores',
+      '/terms': 'Terms & Conditions — Ketan General Stores',
+      '/refund-policy': 'Refund Policy — Ketan General Stores',
+      '/faq': 'FAQ — Ketan General Stores',
+    }
+    if (pathname.startsWith('/status/')) document.title = 'Order Status — Ketan General Stores'
+    else if (titles[pathname]) document.title = titles[pathname]
+  }, [pathname])
+  return null
 }
 
 function AdminRoute({ children }) {
@@ -213,30 +266,9 @@ function AdminRoute({ children }) {
   )
 }
 
-// PWA back-navigation guard — in standalone mode, prevent exiting the app
-// when the user is already at the home page by pushing a "sentinel" history entry
+// Allow normal back navigation across pages in standalone PWA mode.
 function usePWABackGuard() {
-  useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      window.navigator.standalone === true
-
-    if (!isStandalone) return
-
-    // Push a dummy history entry on first load so pressing back doesn't quit
-    if (!sessionStorage.getItem('pwa_guard_init')) {
-      sessionStorage.setItem('pwa_guard_init', '1')
-      window.history.pushState(null, '', window.location.href)
-    }
-
-    const handlePopState = () => {
-      // Re-push the sentinel so the app stays alive
-      window.history.pushState(null, '', window.location.href)
-    }
-
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
+  // Disabled unconditional popstate re-push which trapped users on sub-pages.
 }
 
 export default function App() {
@@ -287,7 +319,9 @@ export default function App() {
         try {
           const u = new URL(apiUrl)
           host = u.host
-        } catch (e) {}
+        } catch {
+          // keep default host
+        }
       }
       ws = new WebSocket(`${protocol}//${host}/ws/customer`)
       ws.onmessage = (event) => {
@@ -301,9 +335,13 @@ export default function App() {
               message: msg.message || prev.message
             }))
           }
-        } catch (e) {}
+        } catch {
+          // ignore malformed ws payloads
+        }
       }
-    } catch (err) {}
+    } catch {
+      // websocket optional fallback
+    }
     return () => {
       if (ws) ws.close()
     }
@@ -316,6 +354,7 @@ export default function App() {
                      location.pathname === '/admin/category-mapper' ||
                      location.pathname === '/admin/renamer' ||
                      location.pathname.startsWith('/admin/print/') ||
+                     /^\/orders\/[^/]+\/bill/.test(location.pathname) ||
                      location.pathname.startsWith('/pay/')
   const showSearch = location.pathname === '/'
 
@@ -358,6 +397,8 @@ export default function App() {
         {/* Offline banner — always visible on connectivity loss */}
         <OfflineBanner />
 
+        <ScrollToTop />
+        <ErrorBoundary>
         <AnimatePresence mode="wait">
           <Suspense fallback={<PageLoader />}>
             <Routes location={location} key={location.pathname}>
@@ -395,7 +436,7 @@ export default function App() {
                     <h1 style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginBottom: 6 }}>Page Not Found</h1>
                     <p style={{ fontSize: 14, color: '#64748b', marginBottom: 20 }}>We couldn&apos;t find that page. Head back to browse groceries or message us on WhatsApp.</p>
                     <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-                      <a href="/" className="btn btn-primary" style={{ textDecoration: 'none' }}>🏠 Back to Shop</a>
+                      <Link to="/" className="btn btn-primary" style={{ textDecoration: 'none' }}>Back to Shop</Link>
                       <a href="https://wa.me/919987502271" target="_blank" rel="noopener noreferrer" style={{ padding: '10px 18px', borderRadius: 12, background: '#dcfce7', color: '#15803d', fontWeight: 700, fontSize: 14, textDecoration: 'none' }}>💬 WhatsApp</a>
                     </div>
                   </div>
@@ -404,6 +445,7 @@ export default function App() {
             </Routes>
           </Suspense>
         </AnimatePresence>
+        </ErrorBoundary>
 
         {!isAuthPage && <CartPanel />}
         {!isAuthPage && <MobileCartBar />}

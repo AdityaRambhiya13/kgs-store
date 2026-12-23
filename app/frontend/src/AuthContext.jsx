@@ -3,21 +3,37 @@ import { login, getProfile } from './api';
 
 const AuthContext = createContext();
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
-    const [user, setUser] = useState(null);
-    const [loading, setLoading] = useState(true);
+    const [user, setUser] = useState(() => {
+        const phone = localStorage.getItem('kgsPhone');
+        const token = localStorage.getItem('kgsToken');
+        const name = localStorage.getItem('kgsName');
+        let address = localStorage.getItem('kgsAddress');
+        if (address) {
+            try { address = JSON.parse(address); } catch { address = null; }
+        }
+        return phone && token ? { phone, token, name, address } : null;
+    });
+    const loading = false;
 
-    const logout = () => {
+    const clearSession = (redirectToLogin = false) => {
         localStorage.removeItem('kgsPhone');
         localStorage.removeItem('kgsToken');
         localStorage.removeItem('kgsName');
         localStorage.removeItem('kgsAddress');
+        localStorage.removeItem('qs_cart');
+        sessionStorage.removeItem('pendingUpiToken');
+        sessionStorage.removeItem('pendingUpiTotal');
         setUser(null);
-        // Refresh page to ensure all contexts reset
-        window.location.href = '/login';
+        if (redirectToLogin) {
+            window.location.href = '/login';
+        }
     };
+
+    const logout = () => clearSession(true);
 
     const updateName = (name) => {
         localStorage.setItem('kgsName', name);
@@ -29,7 +45,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('kgsAddress', addressStr);
         let parsedAddr = address;
         if (typeof address === 'string') {
-            try { parsedAddr = JSON.parse(address) } catch { }
+            try { parsedAddr = JSON.parse(address) } catch { parsedAddr = address }
         }
         setUser(prev => prev ? { ...prev, address: parsedAddr } : prev);
     };
@@ -37,36 +53,36 @@ export const AuthProvider = ({ children }) => {
     useEffect(() => {
         const phone = localStorage.getItem('kgsPhone');
         const token = localStorage.getItem('kgsToken');
-        const name = localStorage.getItem('kgsName');
-        let address = localStorage.getItem('kgsAddress');
-        if (address) {
-            try { address = JSON.parse(address); } catch { }
-        }
 
         if (phone && token) {
-            setUser({ phone, token, name, address });
             // Always refresh profile from server to ensure data is fresh
             getProfile()
             .then(data => {
                 if (data) {
                     if (data.name) localStorage.setItem('kgsName', data.name);
                     if (data.address) {
-                        localStorage.setItem('kgsAddress', data.address);
-                        try {
-                            const parsed = JSON.parse(data.address);
-                            setUser(prev => ({ ...prev, name: data.name || prev.name, address: parsed }));
-                            return;
-                        } catch { }
+                        const addrStr = typeof data.address === 'object' ? JSON.stringify(data.address) : data.address;
+                        localStorage.setItem('kgsAddress', addrStr);
+                        let parsed = data.address;
+                        if (typeof data.address === 'string') {
+                            try { parsed = JSON.parse(data.address); } catch { parsed = data.address; }
+                        }
+                        setUser(prev => prev ? ({ ...prev, name: data.name || prev.name, address: parsed }) : prev);
+                        return;
                     }
-                    setUser(prev => ({ ...prev, name: data.name || prev.name }));
+                    setUser(prev => prev ? ({ ...prev, name: data.name || prev.name }) : prev);
                 }
             })
             .catch(() => {}) // Silently ignore network errors
         }
-        setLoading(false);
 
-        window.addEventListener('auth-error', logout);
-        return () => window.removeEventListener('auth-error', logout);
+        const onAuthError = () => {
+            const pubPaths = ['/', '/login', '/signup', '/forgot-pin', '/reset-pin', '/privacy', '/terms', '/refund-policy', '/faq'];
+            const onPublicPage = pubPaths.includes(window.location.pathname);
+            clearSession(!onPublicPage);
+        };
+        window.addEventListener('auth-error', onAuthError);
+        return () => window.removeEventListener('auth-error', onAuthError);
     }, []);
 
     const completeAuth = (res) => {
@@ -84,13 +100,9 @@ export const AuthProvider = ({ children }) => {
     };
 
     const loginFunc = async (identifier, pin) => {
-        try {
-            const res = await login(identifier, pin);
-            completeAuth(res);
-            return true;
-        } catch (error) {
-            throw error;
-        }
+        const res = await login(identifier, pin);
+        completeAuth(res);
+        return true;
     };
 
     return (

@@ -170,10 +170,7 @@ export default function PrintBillPage() {
             </div>
 
             <style>{`
-                * { margin: 0; padding: 0; box-sizing: border-box; }
-                body {
-                    background: #f1f5f9;
-                }
+                #print-bill-content, #print-bill-content * { margin: 0; padding: 0; box-sizing: border-box; }
                 #print-bill-content {
                     font-family: monospace;
                     font-size: 12px;

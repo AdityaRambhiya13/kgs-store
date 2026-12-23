@@ -1,0 +1,9 @@
+# Dev, testing, migration, and security tooling (kept out of production Docker image)
+pytest>=8.3.0
+alembic>=1.14.0
+sqlalchemy>=2.0.36
+pip-audit>=2.7.0
+ruff>=0.8.0
+# Optional horizontal scaling & monitoring:
+# redis>=5.2.0
+# sentry-sdk[fastapi]>=2.19.0

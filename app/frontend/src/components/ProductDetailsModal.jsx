@@ -61,7 +61,7 @@ function getPricePerUnit(price, unit) {
 
 const PLACEHOLDER_IMAGE = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjIwMCIgaGVpZ2h0PSIyMDAiIGZpbGw9IiNmM2Y0ZjYiLz48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZm9udC1mYW1pbHk9IkFyaWFsIiBmb250LXNpemU9IjgwIiBmaWxsPSIjOWNhM2FmIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0ibWlkZGxlIj4/PC90ZXh0Pjwvc3ZnPg==';
 
-export default function ProductDetailsModal({ product: propProduct, onClose, mrp }) {
+export default function ProductDetailsModal({ product: propProduct, onClose }) {
   const { cart, addToCart } = useCart()
   const { isFavorite, toggleFavorite } = useFavorites()
   
@@ -176,9 +176,9 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
 
             </div>
             <div className="pdm-main-info">
-               <h1 className="pdm-title">
+               <h2 className="pdm-title">
                 {cleanProductDetails(activeVariant).title}
-              </h1>
+              </h2>
               <p className="pdm-subtitle">
                 {currentProduct.category} · {cleanProductDetails(activeVariant).subtitle}
               </p>
@@ -201,7 +201,7 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
                       <div className="pc-stepper">
                         <button className="pc-step-btn" aria-label="Decrease quantity" onClick={() => addToCart(activeVariant, -1)}>−</button>
                         <span className="pc-step-count">{getQty(activeVariant.id)}</span>
-                        <button className="pc-step-btn" aria-label="Increase quantity" onClick={() => addToCart(activeVariant, 1)}>+</button>
+                        <button type="button" className="pc-step-btn" aria-label="Increase quantity" disabled={activeVariant.in_stock === false || getQty(activeVariant.id) >= 100} onClick={() => activeVariant.in_stock !== false && addToCart(activeVariant, 1)}>+</button>
                       </div>
                     ) : (
                       <button 
@@ -260,7 +260,7 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
                           <div className="pc-stepper small">
                             <button className="pc-step-btn" aria-label={`Decrease quantity of ${variant.unit || variant.name}`} onClick={() => addToCart(variant, -1)}>−</button>
                             <span className="pc-step-count">{qty}</span>
-                            <button className="pc-step-btn" aria-label={`Increase quantity of ${variant.unit || variant.name}`} onClick={() => addToCart(variant, 1)}>+</button>
+                            <button type="button" className="pc-step-btn" aria-label={`Increase quantity of ${variant.unit || variant.name}`} disabled={variant.in_stock === false || qty >= 100} onClick={() => variant.in_stock !== false && addToCart(variant, 1)}>+</button>
                           </div>
                         ) : (
                           <button 
@@ -303,9 +303,12 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
           </div>
 
           {/* Similar Products Grid */}
-          {similarProducts.length > 0 && (
+          {(similarLoading || similarProducts.length > 0) && (
             <div className="pdm-section pdm-similar-section">
               <h2 className="pdm-section-title">Similar Products</h2>
+              {similarLoading && similarProducts.length === 0 ? (
+                <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>Loading similar products...</div>
+              ) : (
               <div className="pdm-similar-grid">
                 {similarProducts.map(prod => {
                   const sPrice = prod.price || (prod.variants && prod.variants[0]?.price) || 0
@@ -344,6 +347,7 @@ export default function ProductDetailsModal({ product: propProduct, onClose, mrp
                   )
                 })}
               </div>
+              )}
             </div>
           )}
         </div>

@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 export default function InstallPrompt() {
   const [show, setShow] = useState(false)
   const [deferredPrompt, setDeferredPrompt] = useState(null)
-  const [isIOS, setIsIOS] = useState(false)
+  const [isIOS] = useState(() => /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream)
   const [secondaryMessage, setSecondaryMessage] = useState(false)
 
   useEffect(() => {
@@ -14,11 +14,6 @@ export default function InstallPrompt() {
       setDeferredPrompt(e)
     }
     window.addEventListener('beforeinstallprompt', handlePrompt)
-
-    // Check if iOS
-    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream
-    setIsIOS(ios)
-
     return () => window.removeEventListener('beforeinstallprompt', handlePrompt)
   }, [])
 

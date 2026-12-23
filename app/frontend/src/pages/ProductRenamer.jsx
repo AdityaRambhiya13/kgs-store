@@ -26,6 +26,7 @@ export default function ProductRenamer() {
 
   useEffect(() => {
     if (token) loadData()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
   async function loadData() {

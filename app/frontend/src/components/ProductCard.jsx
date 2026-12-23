@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useCart } from '../CartContext'
 import { useFavorites } from '../FavoritesContext'
-import { getMRP, getDiscount } from '../utils/pricing'
+import { getMRP } from '../utils/pricing'
 
 // Clean and standardize product titles and packaging details dynamically on the client side
+// eslint-disable-next-line react-refresh/only-export-components
 export function cleanProductDetails(product) {
   if (!product) return { title: '', subtitle: '1 Unit' };
 
@@ -35,7 +36,7 @@ export function cleanProductDetails(product) {
   }
 
   // 5. Clean up any trailing punctuation/whitespace from title
-  title = title.replace(/[\s,\-\/\\|]+$/g, '').trim();
+  title = title.replace(/[\s,\-/\\|]+$/g, '').trim();
 
   // 6. Select the best display unit: prioritize database unit, fallback to extracted suffix
   let displayUnit = unit || extractedSuffix;
@@ -59,14 +60,14 @@ export function cleanProductDetails(product) {
 
   // 8. Make sure the subtitle isn't duplicated at the end of the title
   if (subtitle) {
-    const escapedSub = subtitle.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const escapedSub = subtitle.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const subRegex = new RegExp(`\\s+${escapedSub}\\s*$`, 'i');
     if (subRegex.test(title)) {
       title = title.replace(subRegex, '').trim();
     }
   }
   if (displayUnit) {
-    const escapedUnit = displayUnit.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const escapedUnit = displayUnit.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const unitRegex = new RegExp(`\\s+${escapedUnit}\\s*$`, 'i');
     if (unitRegex.test(title)) {
       title = title.replace(unitRegex, '').trim();
@@ -74,7 +75,7 @@ export function cleanProductDetails(product) {
   }
 
   // Double check trailing punctuation/whitespace again
-  title = title.replace(/[\s,\-\/\\|]+$/g, '').trim();
+  title = title.replace(/[\s,\-/\\|]+$/g, '').trim();
 
   return { title, subtitle };
 }
@@ -83,20 +84,22 @@ export function cleanProductDetails(product) {
 // Pseudo-random ratings removed — only real verified customer ratings should ever be displayed.
 
 export default function ProductCard({ product, onDetailClick, onVariantClick }) {
-  const { cartItems, addToCart, removeFromCart } = useCart()
+  const { cartItems, addToCart } = useCart()
   const { isFavorite, toggleFavorite } = useFavorites()
   const [addPulse, setAddPulse] = useState(false)
   const variants = product.variants ?? [product]
-  const minPrice = Math.min(...variants.map(v => v.price))
+  const minPrice = Math.min(...variants.map(v => Number(v.price ?? product.price ?? 0)))
   const variantCount = variants.length
 
   const cartItem = variantCount === 1 ? cartItems.find(item => item.id === variants[0].id) : null
   const qtyInCart = cartItem ? cartItem.quantity : 0
 
-  const mrp = getMRP(product.price, product.id || 1, product.mrp)
-  const discount = getDiscount(product.price, mrp)
+  const displayPrice = variantCount > 1 ? minPrice : Number(product.price ?? minPrice)
+  const mrp = getMRP(displayPrice, product.id || 1, product.mrp)
   const fav = isFavorite(product.id)
-  const isOutOfStock = product.in_stock === false
+  const isOutOfStock = variantCount > 1
+    ? variants.every(v => v.in_stock === false)
+    : product.in_stock === false
 
   const handleAddClick = (e) => {
     e.stopPropagation()
@@ -128,7 +131,6 @@ export default function ProductCard({ product, onDetailClick, onVariantClick }) 
   }
 
   const { title: cleanName, subtitle: cleanSubtitle } = cleanProductDetails(product)
-  const displayPrice = product.price
   const displayMrp = mrp
 
   return (
@@ -204,7 +206,7 @@ export default function ProductCard({ product, onDetailClick, onVariantClick }) 
                 >
                   <button className="pc-step-btn" aria-label={`Decrease quantity of ${cleanName}`} onClick={handleMinusClick}>−</button>
                   <span className="pc-step-count">{qtyInCart}</span>
-                  <button className="pc-step-btn" onClick={handleAddClick}>+</button>
+                  <button className="pc-step-btn" aria-label={`Increase quantity of ${cleanName}`} disabled={isOutOfStock || qtyInCart >= 100} onClick={handleAddClick}>+</button>
                 </motion.div>
               ) : (
                 <motion.button

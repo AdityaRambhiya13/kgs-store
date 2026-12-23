@@ -4,11 +4,9 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import ProductCard from '../components/ProductCard'
 import HeroBanner from '../components/HeroBanner'
 import RecommendationsSection from '../components/RecommendationsSection'
-import { useCart } from '../CartContext'
 import { useAuth } from '../AuthContext'
 import { getProducts, getReorderReminders, getCategories, getBuyAgain } from '../api'
 import ProductDetailsModal from '../components/ProductDetailsModal'
-import { getMRP } from '../utils/pricing'
 
 // ── Zepto category definitions ──────────────────────────────────
 const VIRTUAL_CATEGORIES = [
@@ -456,18 +454,16 @@ const standardizeProduct = (p) => {
   }
 }
 
-export default function CatalogPage({ searchQuery = '', onSearchFocus, navCategory }) {
+export default function CatalogPage({ searchQuery = '', navCategory }) {
   const [products, setProducts] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [activeCategory, setActiveCategory] = useState('All')
   const [activeSubCategory, setActiveSubCategory] = useState('All')
-  const [selectedGroup, setSelectedGroup] = useState(null)
   const [selectedProductDetails, setSelectedProductDetails] = useState(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const categoryParam = searchParams.get('category') || 'All'
 
-  const { cartCount } = useCart()
   const { user } = useAuth()
   const [productLimit, setProductLimit] = useState(40)
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -492,29 +488,23 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
 
   const [reorderItems, setReorderItems] = useState([])
   const [buyAgainItems, setBuyAgainItems] = useState([])
-  const [reorderLoading, setReorderLoading] = useState(false)
 
   useEffect(() => {
-    if (!user) {
-      setReorderItems([])
-      setBuyAgainItems([])
-      return
-    }
-    setReorderLoading(true)
+    if (!user) return
+    let active = true
     getReorderReminders()
       .then(data => {
-        setReorderItems(Array.isArray(data) ? data : [])
-        setReorderLoading(false)
+        if (active) setReorderItems(Array.isArray(data) ? data : [])
       })
       .catch(err => {
         console.error('Failed to load reorder essentials:', err)
-        setReorderLoading(false)
       })
     getBuyAgain(12)
       .then(data => {
-        setBuyAgainItems(Array.isArray(data?.items) ? data.items : [])
+        if (active) setBuyAgainItems(Array.isArray(data?.items) ? data.items : [])
       })
-      .catch(() => setBuyAgainItems([]))
+      .catch(() => { if (active) setBuyAgainItems([]) })
+    return () => { active = false }
   }, [user])
 
   useEffect(() => {
@@ -526,7 +516,6 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
   }, [searchQuery])
 
   const abortRef = useRef(null)
-  const prevCartCount = useRef(cartCount)
   const location = useLocation()
   const navigate = useNavigate()
   const [toastMessage, setToastMessage] = useState('')
@@ -535,22 +524,27 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
 
   // Sync state with URL param
   useEffect(() => {
-    setActiveCategory(categoryParam)
-    setActiveSubCategory('All')
-    setProductLimit(40)
+    const t = setTimeout(() => {
+      setActiveCategory(categoryParam)
+      setActiveSubCategory('All')
+      setProductLimit(40)
+    }, 0)
+    return () => clearTimeout(t)
   }, [categoryParam])
 
   // React to navCategory from Navbar dropdown
   useEffect(() => {
     if (navCategory) {
-      handleCategorySelect(navCategory)
+      setSearchParams(navCategory === 'All' ? {} : { category: navCategory })
     }
-  }, [navCategory])
+  }, [navCategory, setSearchParams])
 
   useEffect(() => {
     if (location.state?.cancelMessage) {
-      setToastMessage(location.state.cancelMessage)
+      const msg = location.state.cancelMessage
+      const t = setTimeout(() => setToastMessage(msg), 0)
       navigate(location.pathname, { replace: true, state: {} })
+      return () => clearTimeout(t)
     }
   }, [location.state?.cancelMessage, navigate, location.pathname])
 
@@ -564,7 +558,6 @@ export default function CatalogPage({ searchQuery = '', onSearchFocus, navCatego
   useEffect(() => {
     const controller = new AbortController()
     abortRef.current = controller
-    setLoading(true)
     getProducts(controller.signal)
       .then(data => {
         if (!controller.signal.aborted) {

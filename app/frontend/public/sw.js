@@ -117,7 +117,7 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response && response.status === 200) {
             const clone = response.clone()
-            caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone))
+            caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone).then(() => trimCache(SHELL_CACHE, 30)))
           }
           return response
         })
@@ -140,7 +140,7 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response && response.status === 200) {
             const clone = response.clone()
-            caches.open(ASSET_CACHE).then((cache) => cache.put(event.request, clone))
+            caches.open(ASSET_CACHE).then((cache) => cache.put(event.request, clone).then(() => trimCache(ASSET_CACHE, MAX_ASSET_ENTRIES)))
           }
           return response
         })

@@ -10,7 +10,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "firebase": "^12.9.0",
     "framer-motion": "^12.34.2",
     "qrcode.react": "^4.2.0",
     "react": "^19.2.0",

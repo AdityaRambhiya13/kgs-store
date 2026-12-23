@@ -3,17 +3,22 @@ import { useCart } from '../CartContext'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { getMRP } from '../utils/pricing'
-import { getFrequentlyBoughtTogether } from '../api'
-
-const FREE_DELIVERY_THRESHOLD = 1000
-const MIN_ORDER = 0
+import { getFrequentlyBoughtTogether, getStoreConfig } from '../api'
 
 export default function CartPanel() {
   const { cartItems, cartOpen, setCartOpen, cartTotal, cartCount, addToCart, removeFromCart } = useCart()
   const navigate = useNavigate()
   
   const [fbtProducts, setFbtProducts] = useState([])
-  const [fbtLoading, setFbtLoading] = useState(false)
+  const [freeThreshold, setFreeThreshold] = useState(1000)
+
+  useEffect(() => {
+    getStoreConfig().then(cfg => {
+      if (cfg && cfg.free_delivery_threshold != null) {
+        setFreeThreshold(Number(cfg.free_delivery_threshold))
+      }
+    }).catch(() => {})
+  }, [])
 
   // Stable sorted ID key so quantity +/- taps don't re-spam FBT endpoint
   const cartIdsKey = useMemo(
@@ -22,28 +27,25 @@ export default function CartPanel() {
   )
 
   useEffect(() => {
-    if (!cartOpen || !cartIdsKey) {
-      if (!cartIdsKey) setFbtProducts([])
-      return
-    }
+    if (!cartOpen || !cartIdsKey) return
     const controller = new AbortController()
     const productIds = cartIdsKey.split(',').map(Number)
-    setFbtLoading(true)
-    getFrequentlyBoughtTogether(productIds)
+    getFrequentlyBoughtTogether(productIds, controller.signal)
       .then(data => {
         if (controller.signal.aborted) return
         const cartIds = new Set(productIds)
         const suggestions = (data || []).filter(p => !cartIds.has(p.id) && p.in_stock !== false)
         setFbtProducts(suggestions)
-        setFbtLoading(false)
       })
       .catch(err => {
         if (controller.signal.aborted) return
         console.error('Failed to fetch FBT recommendations:', err)
-        setFbtLoading(false)
       })
     return () => controller.abort()
   }, [cartOpen, cartIdsKey])
+
+  const FREE_DELIVERY_THRESHOLD = freeThreshold
+  const visibleFbtProducts = cartIdsKey ? fbtProducts : []
 
   // Escape key close & background scroll lock for accessibility
   useEffect(() => {
@@ -161,18 +163,20 @@ export default function CartPanel() {
                     />
                     <div className="cart-item-info">
                       <div className="cart-item-name">{item.name}</div>
-                      <div className="cart-item-price">₹{item.price.toFixed(0)} each</div>
+                      <div className="cart-item-price">₹{Number(item.price || 0).toFixed(0)} each</div>
                       <div className="cart-item-actions">
                         <div className="qty-stepper">
-                          <button className="qty-btn qty-btn-minus" onClick={() => addToCart(item, -1)}>−</button>
+                          <button type="button" className="qty-btn qty-btn-minus" aria-label={`Decrease quantity of ${item.name}`} onClick={() => addToCart(item, -1)}>−</button>
                           <span className="qty-count">{item.quantity}</span>
-                          <button className="qty-btn qty-btn-plus" onClick={() => addToCart(item, 1)}>+</button>
+                          <button type="button" className="qty-btn qty-btn-plus" aria-label={`Increase quantity of ${item.name}`} disabled={item.in_stock === false || item.quantity >= 100} onClick={() => addToCart(item, 1)}>+</button>
                         </div>
-                        <span className="cart-item-subtotal">₹{(item.price * item.quantity).toFixed(0)}</span>
+                        <span className="cart-item-subtotal">₹{(Number(item.price || 0) * item.quantity).toFixed(0)}</span>
                       </div>
                     </div>
                     <motion.button
+                      type="button"
                       className="cart-remove"
+                      aria-label={`Remove ${item.name} from cart`}
                       whileTap={{ scale: 0.8 }}
                       onClick={() => removeFromCart(item.id)}
                       title="Remove"
@@ -181,12 +185,14 @@ export default function CartPanel() {
                 ))}
 
                 {/* Frequently Bought Together Slider */}
-                {fbtProducts.length > 0 && (
+                {visibleFbtProducts.length > 0 && (
                   <div className="cart-fbt-section">
                     <h3 className="cart-fbt-title">🏷️ Frequently Bought Together</h3>
                     <div className="cart-fbt-scroll">
-                      {fbtProducts.map(prod => {
+                      {visibleFbtProducts.map(prod => {
                         const mrp = getMRP(prod.price, prod.id, prod.mrp)
+                        const fbtQty = cartItems.find(i => i.id === prod.id)?.quantity || 0
+                        const fbtOos = prod.in_stock === false
                         return (
                           <div key={prod.id} className="cart-fbt-card">
                             <img
@@ -198,11 +204,21 @@ export default function CartPanel() {
                             <div className="cart-fbt-info">
                               <div className="cart-fbt-name" title={prod.name}>{prod.name}</div>
                               <div className="cart-fbt-price-row">
-                                <span className="cart-fbt-price">₹{prod.price.toFixed(0)}</span>
-                                {mrp > prod.price && <span className="cart-fbt-mrp">₹{mrp.toFixed(0)}</span>}
+                                <span className="cart-fbt-price">₹{Number(prod.price || 0).toFixed(0)}</span>
+                                {mrp > Number(prod.price || 0) && <span className="cart-fbt-mrp">₹{Number(mrp).toFixed(0)}</span>}
                               </div>
                             </div>
-                            <button className="cart-fbt-add-btn" onClick={() => addToCart(prod, 1)}>+ Add</button>
+                            {fbtQty > 0 ? (
+                              <div className="pc-stepper small" style={{ width: '100%', justifyContent: 'space-between' }}>
+                                <button type="button" className="pc-step-btn" aria-label={`Decrease quantity of ${prod.name}`} onClick={() => addToCart(prod, -1)}>−</button>
+                                <span className="pc-step-count">{fbtQty}</span>
+                                <button type="button" className="pc-step-btn" aria-label={`Increase quantity of ${prod.name}`} disabled={fbtOos || fbtQty >= 100} onClick={() => addToCart(prod, 1)}>+</button>
+                              </div>
+                            ) : (
+                              <button type="button" className="cart-fbt-add-btn" disabled={fbtOos} onClick={() => !fbtOos && addToCart(prod, 1)}>
+                                {fbtOos ? 'NA' : '+ Add'}
+                              </button>
+                            )}
                           </div>
                         )
                       })}

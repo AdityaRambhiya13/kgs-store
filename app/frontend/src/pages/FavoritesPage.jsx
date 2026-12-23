@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { useFavorites } from '../FavoritesContext'
@@ -10,7 +10,7 @@ import ProductDetailsModal from '../components/ProductDetailsModal'
 
 export default function FavoritesPage() {
   const { user } = useAuth()
-  const { favorites, toggleFavorite, isFavorite } = useFavorites()
+  const { toggleFavorite, isFavorite } = useFavorites()
   const { addToCart, cartItems } = useCart()
   const navigate = useNavigate()
   const [products, setProducts] = useState([])
@@ -18,7 +18,7 @@ export default function FavoritesPage() {
   const [error, setError] = useState('')
   const [selectedProductDetails, setSelectedProductDetails] = useState(null)
 
-  const loadFavorites = () => {
+  const loadFavorites = useCallback(() => {
     if (!user) return
     setLoading(true)
     setError('')
@@ -31,14 +31,26 @@ export default function FavoritesPage() {
         setError(err?.message || 'Could not load favorites. Please try again.')
         setLoading(false)
       })
-  }
+  }, [user])
 
   useEffect(() => {
     if (!user) {
       navigate('/login')
       return
     }
-    loadFavorites()
+    let active = true
+    getFavorites()
+      .then(data => {
+        if (!active) return
+        setProducts(Array.isArray(data) ? data : [])
+        setLoading(false)
+      })
+      .catch(err => {
+        if (!active) return
+        setError(err?.message || 'Could not load favorites. Please try again.')
+        setLoading(false)
+      })
+    return () => { active = false }
   }, [user, navigate])
 
   // Remove un-favorited products from the list with animation
@@ -178,6 +190,7 @@ export default function FavoritesPage() {
                           e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjIwMCIgaGVpZ2h0PSIyMDAiIGZpbGw9IiNmM2Y0ZjYiLz48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZm9udC1mYW1pbHk9IkFyaWFsIiBmb250LXNpemU9IjgwIiBmaWxsPSIjOWNhM2FmIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0ibWlkZGxlIj4/PC90ZXh0Pjwvc3ZnPg=='
                         }}
                       />
+                      {product.in_stock === false && <div className="pc-out-of-stock-label">Item Unavailable</div>}
                     </div>
 
                     <div className="pc-body">
@@ -191,13 +204,13 @@ export default function FavoritesPage() {
                           <AnimatePresence mode="wait" initial={false}>
                             {qty > 0 ? (
                               <motion.div key="stepper" className="pc-stepper" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
-                                <button className="pc-step-btn" onClick={() => addToCart(product, -1)}>−</button>
+                                <button type="button" className="pc-step-btn" aria-label={`Decrease quantity of ${product.base_name || product.name}`} onClick={() => addToCart(product, -1)}>−</button>
                                 <span className="pc-step-count">{qty}</span>
-                                <button className="pc-step-btn" onClick={() => addToCart(product, 1)}>+</button>
+                                <button type="button" className="pc-step-btn" aria-label={`Increase quantity of ${product.base_name || product.name}`} disabled={product.in_stock === false || qty >= 100} onClick={() => product.in_stock !== false && addToCart(product, 1)}>+</button>
                               </motion.div>
                             ) : (
-                              <motion.button key="add" className="pc-add-btn" onClick={() => addToCart(product, 1)} whileTap={{ scale: 0.88 }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                                ADD
+                              <motion.button key="add" type="button" className={`pc-add-btn ${product.in_stock === false ? 'disabled' : ''}`} disabled={product.in_stock === false} onClick={() => product.in_stock !== false && addToCart(product, 1)} whileTap={product.in_stock === false ? {} : { scale: 0.88 }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                                {product.in_stock === false ? 'NA' : 'ADD'}
                               </motion.button>
                             )}
                           </AnimatePresence>

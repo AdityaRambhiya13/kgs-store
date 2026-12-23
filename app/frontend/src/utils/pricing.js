@@ -12,6 +12,7 @@
  * @returns {number}
  */
 export function getMRP(price, _id = 1, dbMrp = 0) {
+  void _id;
   const numPrice = Number(price) || 0;
   if (dbMrp !== undefined && dbMrp !== null) {
     const numMrp = parseFloat(dbMrp);

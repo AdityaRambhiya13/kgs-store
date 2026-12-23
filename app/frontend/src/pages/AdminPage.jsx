@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
-import { listOrders, updateStatus, listCustomers, adminLogin, getProducts, getAdminProducts, addProduct, updateProduct, deleteProduct, confirmPayment, rejectPayment, bulkReorderProducts, adminResetPin, getAdminStoreStatus, updateStoreStatus } from '../api'
+import { listOrders, updateStatus, listCustomers, adminLogin, getAdminProducts, addProduct, updateProduct, deleteProduct, confirmPayment, rejectPayment, bulkReorderProducts, adminResetPin, getAdminStoreStatus, updateStoreStatus } from '../api'
 import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import ProductRenamer from './ProductRenamer'
@@ -34,13 +34,6 @@ const getWebsiteDisplayName = (name = '', base_name = '', unit = '') => {
 }
 
 export default function AdminPage() {
-    const navigate = useNavigate()
-    // Privacy helper: show only last 4 digits
-    const maskPhone = (phone = '') => {
-        const digits = phone.replace(/\D/g, '')
-        if (digits.length >= 4) return '+91 ****' + digits.slice(-4)
-        return '****'
-    }
     const [password, setPassword] = useState('')
     const [adminToken, setAdminToken] = useState(localStorage.getItem('adminToken'))
     const [authed, setAuthed] = useState(!!localStorage.getItem('adminToken'))
@@ -119,7 +112,8 @@ export default function AdminPage() {
         }
     }, [])
 
-    const handleJarvisProductsChanged = useCallback(async (productIds = [], mode = 'applied', _summary = '', navOptions = {}) => {
+    const handleJarvisProductsChanged = useCallback(async (productIds = [], mode = 'applied', summary = '', navOptions = {}) => {
+        void summary
         const fresh = await refreshProductsLive()
         const idSet = new Set((productIds || []).map(id => Number(id)))
         setJarvisHighlights({ ids: idSet, mode })
@@ -212,6 +206,7 @@ export default function AdminPage() {
         if (products.length === 0) {
             loadInitialProducts()
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [authed, adminToken])
 
     // Poll orders/customers every 8s when authed (only poll orders in real-time)
@@ -432,7 +427,9 @@ export default function AdminPage() {
                                     osc2.start();
                                     osc2.stop(audioCtx.currentTime + 0.22);
                                 }, 120);
-                            } catch (soundErr) { }
+                            } catch {
+                                // audio notification optional
+                            }
                         }
 
                         setTimeout(() => {
@@ -474,6 +471,7 @@ export default function AdminPage() {
             }
             if (reconnectTimeout) clearTimeout(reconnectTimeout)
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [authed, adminToken])
 
     const handleLogin = async () => {
@@ -751,6 +749,8 @@ export default function AdminPage() {
         });
     }, [products, searchQuery, categoryFilter]);
 
+    const [orderSearch, setOrderSearch] = useState('')
+
     if (!authed) {
         return (
             <motion.div className="admin-page" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -776,7 +776,6 @@ export default function AdminPage() {
         )
     }
 
-    const [orderSearch, setOrderSearch] = useState('')
     const qOrder = orderSearch.trim().toLowerCase()
     const visibleOrders = qOrder
         ? orders.filter(o =>
@@ -2114,7 +2113,9 @@ export default function AdminPage() {
                 .btn-icon { background: none; border: none; font-size: 18px; cursor: pointer; padding: 4px; border-radius: 6px; transition: background 0.2s; }
                 .btn-icon:hover { background: #f1f5f9; }
                 
-                .admin-lanes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; }
+                .admin-lanes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+                @media (max-width: 1200px) { .admin-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+                @media (max-width: 680px) { .admin-lanes { grid-template-columns: 1fr; } }
                 .order-lane-col h3 { font-size: 16px; margin-bottom: 16px; color: #475569; display: flex; align-items: center; gap: 8px; }
                 
                 .modal-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 20px; }
@@ -2493,15 +2494,13 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
     const isUpiRejected = paymentMethod === 'upi' && paymentStatus === 'rejected'
     
     let items = []
-    try { items = JSON.parse(order.items_json) } catch { }
+    try { items = JSON.parse(order.items_json) } catch { items = [] }
 
     const [otpInput, setOtpInput] = useState('')
     const [showOtpInput, setShowOtpInput] = useState(false)
     const [otpError, setOtpError] = useState('')
     const [confirmingPayment, setConfirmingPayment] = useState(false)
     const [paymentConfirmMsg, setPaymentConfirmMsg] = useState('')
-
-    const adminToken_unused = null  // received as prop
 
     const handleConfirmPayment = async () => {
         setConfirmingPayment(true)
@@ -2556,17 +2555,7 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
 
     // ── Bill Generator ─────────────────────────────────────────────
     const generateBill = () => {
-        const billNo = order.token.replace(/-/g, '').slice(0, 10).toUpperCase()
-        const subtotal = items.reduce((s, it) => s + (it.price * it.quantity), 0)
-        const deliveryFee = order.total - subtotal
-        const totalQty = items.reduce((s, it) => s + it.quantity, 0)
-        const dateStr = new Date().toLocaleDateString('en-GB')
-        const timeStr = new Date().toLocaleTimeString('en-GB', { hour12: false })
-
-        // Navigate to a dedicated print page that fetches its own data.
-        // This is the ONLY 100% reliable way on mobile to ensure the dashboard
-        // doesn't leak into the print preview, because the print page is fresh and isolated.
-        window.location.href = `/admin/print/${order.token}`
+        navigate(`/admin/print/${order.token}`)
     }
 
     let addressObj = null
@@ -2730,7 +2719,7 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
                 </button>
             </div>
 
-            {!isDelivered && (
+            {!isDelivered && order.status !== 'Cancelled' && !(order.payment_method === 'upi' && order.payment_status === 'rejected') && (
                 <div style={{ padding: '0 16px 16px 16px', borderTop: '1px solid #f1f5f9', paddingTop: 16 }}>
 
                     {/* Payment Received button for UPI orders */}
@@ -2803,15 +2792,32 @@ function AdminOrderCard({ order, onAction, onExpand, expanded, toggling, error, 
                     </AnimatePresence>
 
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <button 
-                            className={`btn ${isProcessing ? 'btn-secondary' : 'btn-primary'}`} 
-                            style={{ flex: 1, padding: '10px', fontSize: 13, fontWeight: 700 }} 
+                        <button
+                            type="button"
+                            className={`btn ${isProcessing ? 'btn-secondary' : 'btn-primary'}`}
+                            style={{ flex: 1, padding: '10px', fontSize: 13, fontWeight: 700 }}
                             onClick={handleAction}
                             disabled={toggling}
                         >
                             {toggling ? '⏳ Updating...' : isProcessing ? '✅ Mark Ready' : showOtpInput ? '🎯 Confirm Delivery' : '🚀 Mark Delivered'}
                         </button>
-                        {isReady && <button className="btn-icon" onClick={() => onAction(order.token, 'Processing')}>↩️</button>}
+                        {(isProcessing || isReady) && (
+                            <button
+                                type="button"
+                                className="btn-icon"
+                                title="Cancel order and restore stock"
+                                aria-label={`Cancel order ${order.token}`}
+                                disabled={toggling}
+                                onClick={() => {
+                                    if (window.confirm(`Cancel order #${order.token}? Any tracked stock will be restored.`)) {
+                                        onAction(order.token, 'Cancelled', null)
+                                    }
+                                }}
+                                style={{ border: '1px solid #fecaca', color: '#dc2626', fontSize: 14, padding: '8px 10px' }}
+                            >
+                                Cancel
+                            </button>
+                        )}
                     </div>
                 </div>
             )}

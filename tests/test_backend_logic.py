@@ -164,3 +164,38 @@ def test_no_fastapi_route_shadowing_in_main():
             if len(parts1) == len(parts2) and all(a == b or a.startswith("{") for a, b in zip(parts1, parts2)):
                 conflicts.append(f"{m1} {p1} (L{ln1} {n1}) shadows {p2} (L{ln2} {n2})")
     assert not conflicts, "Route shadowing detected: " + "; ".join(conflicts)
+
+
+def test_security_hardening_invariants():
+    """Verify critical security fixes stay intact in source and Pydantic models."""
+    import math
+    import pytest
+    from models import ProductCreate, ProductUpdate, StoreStatusUpdate, ProfileUpdateRequest
+
+    main_src = open(os.path.join(APP_DIR, "main.py"), encoding="utf-8").read()
+    assert 'ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")' not in main_src
+    assert 'allow_origin_regex=r"https://kgs-store' not in main_src
+    assert 'response_model=List[ProductOut]' in main_src
+    # All public/customer product endpoints must project via ProductOut
+    for route_sig in (
+        '@app.get("/api/favorites", response_model=List[ProductOut])',
+        '@app.get("/api/recommendations", response_model=List[ProductOut])',
+        '@app.get("/api/trending", response_model=List[ProductOut])',
+    ):
+        assert route_sig in main_src, f"Missing ProductOut projection on {route_sig}"
+
+    # Reject javascript: image URLs and infinite floats
+    with pytest.raises(Exception):
+        ProductCreate(name="X", price=10, description="d", image_url="javascript:alert(1)", category="c")
+    with pytest.raises(Exception):
+        ProductUpdate(price=math.inf)
+    with pytest.raises(Exception):
+        ProductCreate(name="X", price=10, description="d", image_url="https://example.com/a.jpg", category="c", stock_qty=-1)
+
+    # StoreStatusUpdate must enforce length bounds and escape HTML
+    st = StoreStatusUpdate(is_shutdown=True, title="<b>Closed</b>", message="Back soon")
+    assert "<" not in st.title
+
+    # ProfileUpdateRequest accepts optional current_pin
+    pu = ProfileUpdateRequest(name="Aditya", current_pin="1234")
+    assert pu.current_pin == "1234"

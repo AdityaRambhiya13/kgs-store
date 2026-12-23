@@ -1125,9 +1125,9 @@ p { line-height: 1.6; }
   background: var(--primary);
   border-radius: var(--r-sm);
   gap: 2px;
-  height: 34px;
+  min-height: 38px;
   padding: 2px;
-  min-width: 80px;
+  min-width: 88px;
 }
 
 .pc-step-btn {
@@ -4053,10 +4053,10 @@ p { line-height: 1.6; }
    MOBILE RESPONSIVENESS — ensure nav fits one row at 56px
    ================================================================ */
 @media (max-width: 400px) {
-  .nav-logo-text { font-size: 18px; }
-  .nav-location-btn { max-width: 100px; }
+  .nav-logo-text { font-size: 17px; }
+  .nav-location-btn { max-width: 96px; }
   .nav-actions { gap: 2px; }
-  .icon-btn { width: 38px; height: 38px; }
+  .icon-btn { width: 42px; height: 42px; }
 }
 
 /* ================================================================
@@ -4200,7 +4200,7 @@ p { line-height: 1.6; }
 /* Body padding must also account for safe area */
 @media (max-width: 767px) {
   body {
-    padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(128px + env(safe-area-inset-bottom, 0px));
   }
 }
 
