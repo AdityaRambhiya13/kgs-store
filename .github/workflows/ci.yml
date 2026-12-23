@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test dependencies
-        run: pip install pytest python-dotenv psycopg2-binary
+        run: pip install pytest python-dotenv psycopg2-binary pydantic
       - name: Syntax check backend Python files
         run: python -m py_compile app/main.py app/database.py app/models.py app/jarvis.py app/websocket.py
       - name: Run unit tests

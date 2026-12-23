@@ -115,3 +115,52 @@ def test_analytics_excludes_cancelled_and_unverified_upi():
     assert summary["catalog"]["out_of_stock"] == 1
     assert summary["catalog"]["hidden"] == 1
     assert summary["top_skus"][0]["name"] == "Atta 5kg"
+
+
+def test_no_fastapi_route_shadowing_in_main():
+    """Ensure static routes like /api/orders/buy-again are registered before /api/orders/{token}."""
+    import ast
+
+    main_path = os.path.join(APP_DIR, "main.py")
+    with open(main_path, "r", encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=main_path)
+
+    http_methods = {"get", "post", "put", "patch", "delete"}
+    routes = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and isinstance(dec.func.value, ast.Name)
+                    and dec.func.value.id == "app"
+                    and dec.func.attr in http_methods
+                    and dec.args
+                    and isinstance(dec.args[0], ast.Constant)
+                    and isinstance(dec.args[0].value, str)
+                ):
+                    routes.append((node.lineno, dec.func.attr.upper(), dec.args[0].value, node.name))
+
+    routes.sort(key=lambda r: r[0])
+
+    # Confirm key endpoints exist
+    paths = {(m, p) for _, m, p, _ in routes}
+    assert ("GET", "/api/orders/buy-again") in paths
+    assert ("GET", "/api/lists") in paths
+    assert ("POST", "/api/catalog/match-list") in paths
+    assert ("GET", "/api/store-config") in paths
+
+    # Confirm no dynamic route shadows a later static route with the same method
+    conflicts = []
+    for i, (ln1, m1, p1, n1) in enumerate(routes):
+        if "{" not in p1 or p1 == "/{full_path:path}":
+            continue
+        parts1 = p1.split("/")
+        for ln2, m2, p2, n2 in routes[i + 1 :]:
+            if m1 != m2 or p2 == "/{full_path:path}":
+                continue
+            parts2 = p2.split("/")
+            if len(parts1) == len(parts2) and all(a == b or a.startswith("{") for a, b in zip(parts1, parts2)):
+                conflicts.append(f"{m1} {p1} (L{ln1} {n1}) shadows {p2} (L{ln2} {n2})")
+    assert not conflicts, "Route shadowing detected: " + "; ".join(conflicts)

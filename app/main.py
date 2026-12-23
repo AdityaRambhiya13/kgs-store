@@ -880,6 +880,40 @@ def get_customer_orders(request: Request, customer_token: dict = Depends(get_cur
 
 
 
+@app.get("/api/orders/buy-again")
+def api_get_buy_again(limit: int = 12, customer_token: dict = Depends(get_current_customer)):
+    """Return customer's most frequently ordered live in-stock SKUs for 1-tap Buy Again."""
+    phone = customer_token.get("phone")
+    orders = get_orders_by_phone(phone)
+    freq = {}
+    for o in orders[:30]:
+        if o.get("status") == "Cancelled":
+            continue
+        try:
+            items = json.loads(o.get("items_json") or "[]")
+        except Exception:
+            items = []
+        for it in items:
+            pid = it.get("product_id") or it.get("id")
+            if pid:
+                freq[int(pid)] = freq.get(int(pid), 0) + max(1, int(it.get("quantity") or 1))
+    if not freq:
+        return {"items": []}
+    live_map = {p["id"]: p for p in get_cached_products()}
+    ranked = sorted(freq.items(), key=lambda kv: kv[1], reverse=True)
+    result = []
+    for pid, count in ranked:
+        prod = live_map.get(pid)
+        if prod and prod.get("is_visible", True) is not False and prod.get("in_stock", True) is not False:
+            item = dict(prod)
+            item["times_ordered"] = count
+            result.append(item)
+        if len(result) >= max(1, min(int(limit or 12), 24)):
+            break
+    return {"items": result}
+
+
+
 @app.get("/api/orders/{token}")
 
 def get_order_details(token: str, request: Request, user: dict = Depends(get_current_user)):
@@ -1860,39 +1894,6 @@ def api_create_list_from_order(order_token: str, customer_token: dict = Depends(
         raise HTTPException(status_code=400, detail="Order has no items to save")
     list_name = f"Order #{order_token} Basket"
     return create_shopping_list(phone, list_name, parsed)
-
-
-@app.get("/api/orders/buy-again")
-def api_get_buy_again(limit: int = 12, customer_token: dict = Depends(get_current_customer)):
-    """Return customer's most frequently ordered live in-stock SKUs for 1-tap Buy Again."""
-    phone = customer_token.get("phone")
-    orders = get_orders_by_phone(phone)
-    freq = {}
-    for o in orders[:30]:
-        if o.get("status") == "Cancelled":
-            continue
-        try:
-            items = json.loads(o.get("items_json") or "[]")
-        except Exception:
-            items = []
-        for it in items:
-            pid = it.get("product_id") or it.get("id")
-            if pid:
-                freq[int(pid)] = freq.get(int(pid), 0) + max(1, int(it.get("quantity") or 1))
-    if not freq:
-        return {"items": []}
-    live_map = {p["id"]: p for p in get_cached_products()}
-    ranked = sorted(freq.items(), key=lambda kv: kv[1], reverse=True)
-    result = []
-    for pid, count in ranked:
-        prod = live_map.get(pid)
-        if prod and prod.get("is_visible", True) is not False and prod.get("in_stock", True) is not False:
-            item = dict(prod)
-            item["times_ordered"] = count
-            result.append(item)
-        if len(result) >= max(1, min(int(limit or 12), 24)):
-            break
-    return {"items": result}
 
 
 # ── Admin Analytics & Audit Log Endpoints (Wave 4) ───────────
