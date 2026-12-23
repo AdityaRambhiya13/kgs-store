@@ -4606,6 +4606,27 @@ p { line-height: 1.6; }
 .pdm-similar-add-btn:hover {
   background: var(--primary-light);
 }
+.pdm-similar-stepper {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  height: 30px;
+  padding: 2px;
+  justify-content: space-between;
+  border-radius: var(--r-sm);
+}
+.pdm-similar-stepper .pc-step-btn {
+  min-width: 28px;
+  min-height: 26px;
+  width: 28px;
+  height: 26px;
+  font-size: 16px;
+}
+.pdm-similar-stepper .pc-step-count {
+  font-size: 12px;
+  min-width: 18px;
+  text-align: center;
+}
 
 /* Reorder Essentials Section */
 .reorder-section {

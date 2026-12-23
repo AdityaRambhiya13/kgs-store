@@ -313,6 +313,8 @@ export default function ProductDetailsModal({ product: propProduct, onClose }) {
                 {similarProducts.map(prod => {
                   const sPrice = prod.price || (prod.variants && prod.variants[0]?.price) || 0
                   const sMrp = getMRP(sPrice, prod.id || 1, prod.mrp)
+                  const sQty = getQty(prod.id)
+                  const sOos = prod.in_stock === false
                   return (
                     <div
                       key={prod.id}
@@ -332,17 +334,44 @@ export default function ProductDetailsModal({ product: propProduct, onClose }) {
                         <span className="pdm-similar-price">₹{sPrice}</span>
                         {sMrp > sPrice && <span className="pdm-similar-mrp">₹{sMrp}</span>}
                       </div>
-                      <button
-                        className="pdm-similar-add-btn"
-                        disabled={prod.in_stock === false}
-                        style={prod.in_stock === false ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-                        onClick={e => {
-                          e.stopPropagation()
-                          if (prod.in_stock !== false) addToCart(prod, 1)
-                        }}
-                      >
-                        {prod.in_stock === false ? 'NA' : '+ ADD'}
-                      </button>
+                      {sQty > 0 ? (
+                        <div
+                          className="pc-stepper small pdm-similar-stepper"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="pc-step-btn"
+                            aria-label={`Decrease quantity of ${prod.name}`}
+                            onClick={() => addToCart(prod, -1)}
+                          >
+                            −
+                          </button>
+                          <span className="pc-step-count">{sQty}</span>
+                          <button
+                            type="button"
+                            className="pc-step-btn"
+                            aria-label={`Increase quantity of ${prod.name}`}
+                            disabled={sOos || sQty >= 100}
+                            onClick={() => !sOos && addToCart(prod, 1)}
+                          >
+                            +
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="pdm-similar-add-btn"
+                          disabled={sOos}
+                          style={sOos ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+                          onClick={e => {
+                            e.stopPropagation()
+                            if (!sOos) addToCart(prod, 1)
+                          }}
+                        >
+                          {sOos ? 'NA' : '+ ADD'}
+                        </button>
+                      )}
                     </div>
                   )
                 })}
