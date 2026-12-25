@@ -138,12 +138,11 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
             <button
               type="button"
               className="nav-location-btn"
-              style={{ minHeight: '44px' }}
               onClick={() => setLocationOpen(o => !o)}
               aria-expanded={locationOpen}
               aria-label="Choose delivery area"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              <svg className="nav-location-pin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
               <span className="nav-location-text">
                 <span className="nav-location-label">Deliver to</span>
                 <span className="nav-location-name">{locationName}</span>
@@ -272,12 +271,7 @@ export default function Navbar({ searchQuery, onSearchChange, onCategorySelect }
                   onClick={handleVoiceSearch}
                   aria-label="Voice search"
                   title="Search by voice (English / Hindi / Marathi)"
-                  style={{
-                    border: 'none', background: voiceListening ? '#fee2e2' : 'transparent',
-                    color: voiceListening ? '#dc2626' : '#475569', cursor: 'pointer',
-                    padding: '6px 8px', borderRadius: 999, fontSize: 16, minWidth: 36, minHeight: 36,
-                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                  }}
+                  className={`nav-voice-btn${voiceListening ? ' is-listening' : ''}`}
                 >
                   {voiceListening ? '🔴' : '🎤'}
                 </button>

@@ -245,7 +245,8 @@ p { line-height: 1.6; }
   display: flex;
   align-items: center;
   gap: 12px;
-  flex-shrink: 0;
+  flex: 1;
+  min-width: 0;
 }
 
 .nav-logo {
@@ -253,6 +254,8 @@ p { line-height: 1.6; }
   align-items: center;
   gap: 8px;
   text-decoration: none;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .nav-logo-text {
@@ -301,7 +304,10 @@ p { line-height: 1.6; }
   cursor: pointer;
   color: var(--text);
   transition: all var(--t);
-  max-width: 170px;
+  min-width: 0;
+  max-width: 185px;
+  min-height: 44px;
+  overflow: hidden;
 }
 .nav-location-btn:hover { border-color: var(--primary); background: var(--primary-glow); }
 .nav-location-btn svg { color: var(--primary); flex-shrink: 0; }
@@ -310,10 +316,32 @@ p { line-height: 1.6; }
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-align: left;
 }
-.nav-location-label { font-size: 10px; font-weight: 600; color: var(--text-muted); line-height: 1; }
-.nav-location-name { font-size: 13px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-location-label {
+  display: block;
+  width: 100%;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nav-location-name {
+  display: block;
+  width: 100%;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Actions */
 .nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -383,7 +411,7 @@ p { line-height: 1.6; }
 
 .nav-search-input {
   width: 100%;
-  padding: 13px 42px 13px 44px;
+  padding: 13px 48px 13px 44px;
   border-radius: var(--r);
   border: 2px solid var(--border);
   background: var(--bg-surface);
@@ -397,7 +425,7 @@ p { line-height: 1.6; }
 
 @media (max-width: 480px) {
   .nav-search-input {
-    padding: 10px 42px 10px 40px;
+    padding: 10px 44px 10px 40px;
     font-size: 13px;
   }
 }
@@ -408,22 +436,53 @@ p { line-height: 1.6; }
   box-shadow: 0 0 0 3px var(--primary-glow);
 }
 
-.nav-search-clear {
+.nav-voice-btn {
   position: absolute;
-  right: 12px;
+  right: 8px;
   top: 50%;
   transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #475569;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  z-index: 2;
+  transition: background var(--t), color var(--t);
+}
+.nav-voice-btn:hover { background: var(--primary-glow); }
+.nav-voice-btn.is-listening {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.nav-search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
   background: none;
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 16px;
-  display: flex;
+  font-size: 15px;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   padding: 0;
   z-index: 2;
 }
-.nav-search-clear:hover { color: var(--text); }
+.nav-search-clear:hover { color: var(--text); background: var(--bg-surface); }
 
 /* ================================================================
    HERO BANNER
@@ -3619,30 +3678,41 @@ p { line-height: 1.6; }
    ================================================================ */
 @media (max-width: 767px) {
   .navbar-inner {
-    padding: 4px 12px;
+    padding: 4px 10px;
     gap: 4px;
   }
 
+  .nav-top-row { gap: 6px; }
+  .nav-left { gap: 8px; flex: 1; min-width: 0; }
+  .nav-logo { gap: 6px; flex-shrink: 0; }
+
   /* Compress logo on mobile */
-  /* Compress logo on mobile */
-  .nav-logo-text { font-size: 19px; letter-spacing: -0.5px; }
+  .nav-logo-text { font-size: 17px; letter-spacing: -0.4px; }
   .nav-logo-img { width: 28px; height: 28px; border-radius: 6px; }
 
-  /* Location button: min 44×44px tap target */
+  /* Location button: fits cleanly with 2 single lines, never overlaps chevron */
   .nav-location-btn {
-    padding: 5px 8px;
-    max-width: 130px;
-    min-height: 44px;
-    min-width: 44px;
+    padding: 4px 8px;
+    gap: 4px;
+    max-width: 150px;
+    min-height: 40px;
+    flex: 1;
+    min-width: 0;
   }
   .nav-location-label { font-size: 9px; }
   .nav-location-name  { font-size: 11px; }
 
-  /* Icon buttons: min 44px touch target */
-  .icon-btn { width: 44px; height: 44px; }
+  /* Icon buttons: crisp touch target that fits mobile row */
+  .icon-btn { width: 38px; height: 38px; flex-shrink: 0; }
 
   /* Actions gap tighter on mobile */
-  .nav-actions { gap: 2px; }
+  .nav-actions { gap: 4px; flex-shrink: 0; }
+  .nav-login-btn {
+    padding: 6px 10px !important;
+    font-size: 12px !important;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
 }
 
 /* Location chevron icon */
@@ -3664,7 +3734,7 @@ p { line-height: 1.6; }
 }
 
 @media (max-width: 767px) {
-  .nav-search-input { font-size: 13px; padding: 11px 38px 11px 40px; }
+  .nav-search-input { font-size: 13px; padding: 11px 44px 11px 40px; }
 }
 
 /* ================================================================
@@ -4052,11 +4122,35 @@ p { line-height: 1.6; }
 /* ================================================================
    MOBILE RESPONSIVENESS — ensure nav fits one row at 56px
    ================================================================ */
-@media (max-width: 400px) {
-  .nav-logo-text { font-size: 17px; }
-  .nav-location-btn { max-width: 96px; }
-  .nav-actions { gap: 2px; }
-  .icon-btn { width: 42px; height: 42px; }
+@media (max-width: 430px) {
+  .nav-top-row { gap: 6px; }
+  .nav-left { gap: 6px; }
+  .nav-logo { gap: 5px; }
+  .nav-logo-img { width: 26px; height: 26px; }
+  .nav-logo-text { font-size: 14px; letter-spacing: -0.3px; }
+  .nav-location-btn {
+    padding: 4px 6px;
+    gap: 3px;
+    max-width: 140px;
+    min-height: 36px;
+  }
+  .nav-location-pin { width: 12px; height: 12px; }
+  .nav-location-chevron { width: 12px; height: 12px; }
+  .nav-location-label { font-size: 8.5px; }
+  .nav-location-name { font-size: 10.5px; }
+  .nav-actions { gap: 4px; }
+  .nav-login-btn {
+    padding: 5px 9px !important;
+    font-size: 11.5px !important;
+    min-height: 34px;
+  }
+  .icon-btn { width: 34px; height: 34px; }
+  .icon-btn svg { width: 18px; height: 18px; }
+}
+
+@media (max-width: 350px) {
+  .nav-logo-text { font-size: 12.5px; }
+  .nav-location-pin { display: none; }
 }
 
 /* ================================================================
