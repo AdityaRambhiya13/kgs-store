@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useAuth } from '../AuthContext'
 import { updateProfile, getOrderHistory, getProfile } from '../api'
+import PhoneVerifyCard from '../components/PhoneVerifyCard'
 
 const SECURITY_QUESTIONS = [
     "What was the name of your first pet?",
@@ -32,7 +33,7 @@ const statusColor = s => s === 'Delivered' ? '#2563EB' : s === 'Ready for Pickup
 const statusEmoji = s => s === 'Delivered' ? '✅' : s === 'Ready for Pickup' ? '🟡' : s === 'Cancelled' ? '❌' : '⏳'
 
 export default function ProfilePage() {
-    const { user, logout, updateName } = useAuth()
+    const { user, logout, updateName, completeAuth } = useAuth()
     const navigate = useNavigate()
 
     const [editing, setEditing] = useState(false)
@@ -265,6 +266,16 @@ export default function ProfilePage() {
                         Please set a security question to enable self-service PIN recovery in the future.
                     </p>
                 </div>
+            )}
+
+            {/* ── Verified Phone Prompt (WhatsApp) ── */}
+            {user && !user.phone_verified && (
+                <PhoneVerifyCard
+                    initialPhone={user.phone || ''}
+                    onVerified={(res) => {
+                        if (res?.access_token) completeAuth(res)
+                    }}
+                />
             )}
 
             {/* ── Recent Orders ── */}

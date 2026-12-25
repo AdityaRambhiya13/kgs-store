@@ -258,10 +258,8 @@ class SignupRequest(BaseModel):
     @field_validator("phone")
     @classmethod
     def validate_phone(cls, v):
-        cleaned = clean_phone(v)
-        if not re.match(r"^[6-9]\d{9}$", cleaned):
-            raise ValueError("Invalid Indian phone number. Please enter a valid 10-digit number.")
-        return cleaned
+        from services.phone_validation import validate_real_indian_phone
+        return validate_real_indian_phone(v)
 
     @field_validator("name", "security_question", "security_answer")
     @classmethod

@@ -102,6 +102,14 @@ from models import (
 )
 
 from websocket import manager
+from routes.auth_v2 import build_auth_v2_router
+from routes.whatsapp_webhook import build_whatsapp_router
+from services.whatsapp import (
+    dispatch_whatsapp_bg,
+    notify_admin_new_order,
+    notify_admin_payment_ref,
+    notify_customer_order_event,
+)
 
 
 
@@ -536,8 +544,14 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
     db_cust = await asyncio.to_thread(get_customer, phone)
 
     if not db_cust:
-
         raise HTTPException(status_code=404, detail="Customer not found")
+
+    if os.getenv("REQUIRE_VERIFIED_PHONE", "false").lower() == "true":
+        if str(phone).startswith("email_") or not db_cust.get("phone_verified"):
+            raise HTTPException(
+                status_code=403,
+                detail="Please verify your real WhatsApp/mobile number before placing an order.",
+            )
 
         
 
@@ -724,7 +738,30 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
     except Exception as ws_err:
         logging.error(f"WebSocket broadcast error: {ws_err}")
 
-
+    # Non-blocking WhatsApp alerts (safe no-op if MBG Card / Meta API is unconfigured)
+    is_verified_phone = bool(db_cust.get("phone_verified")) and not str(phone).startswith("email_")
+    dispatch_whatsapp_bg(
+        notify_admin_new_order,
+        token,
+        db_cust.get("name") or "Customer",
+        phone,
+        validated_items,
+        calculated_total,
+        order.payment_method,
+        order.delivery_type,
+        safe_slot,
+        is_verified_phone,
+    )
+    if not str(phone).startswith("email_"):
+        dispatch_whatsapp_bg(
+            notify_customer_order_event,
+            phone,
+            token,
+            "placed",
+            calculated_total,
+            order.delivery_type,
+            delivery_otp,
+        )
 
     return response
 
@@ -753,6 +790,7 @@ async def submit_payment_ref(order_token: str, body: PaymentRefUpdate, request: 
         raise HTTPException(status_code=500, detail="Failed to save payment reference")
     clean_ref = body.payment_ref.strip().upper()
     await manager.broadcast("admin", {"type": "payment_ref_submitted", "token": order_token, "payment_ref": clean_ref})
+    dispatch_whatsapp_bg(notify_admin_payment_ref, order_token, clean_ref, str(order.get("phone") or ""))
     return {"message": "UPI reference saved. Store will verify shortly.", "payment_ref": clean_ref}
 
 
@@ -775,6 +813,15 @@ async def confirm_payment(order_token: str, request: Request, admin_token: dict 
     ws_msg = {"type": "status_update", "token": order_token, "status": "Ready for Pickup"}
     await manager.broadcast("admin", ws_msg)
     await manager.send_to_customer(order.get("phone"), ws_msg)
+    dispatch_whatsapp_bg(
+        notify_customer_order_event,
+        str(order.get("phone") or ""),
+        order_token,
+        "ready",
+        float(order.get("total") or 0),
+        str(order.get("delivery_type") or "pickup"),
+        plain_otp,
+    )
     return {"message": "Payment confirmed. Order moved to Ready for Pickup.", "otp_generated": plain_otp is not None}
 
 
@@ -801,6 +848,12 @@ async def reject_payment(order_token: str, request: Request, admin: dict = Depen
     ws_msg = {"type": "payment_rejected", "token": order_token}
     await manager.broadcast("admin", ws_msg)
     await manager.send_to_customer(order.get("phone"), ws_msg)
+    dispatch_whatsapp_bg(
+        notify_customer_order_event,
+        str(order.get("phone") or ""),
+        order_token,
+        "payment_rejected",
+    )
     return {"message": "Payment marked as rejected. Customer will be notified."}
 
 
@@ -966,6 +1019,7 @@ async def cancel_customer_order(token: str, request: Request, customer_token: di
     ws_msg = {"type": "status_update", "token": token, "status": "Cancelled"}
     await manager.broadcast("admin", ws_msg)
     await manager.send_to_customer(phone, ws_msg)
+    dispatch_whatsapp_bg(notify_customer_order_event, str(phone or ""), token, "cancelled")
 
     
 
@@ -1035,6 +1089,17 @@ async def update_status(token: str, body: OrderStatusUpdate, request: Request, a
     ws_msg = {"type": "status_update", "token": token, "status": body.status}
     await manager.broadcast("admin", ws_msg)
     await manager.send_to_customer(order.get("phone"), ws_msg)
+    wa_event_map = {"Ready for Pickup": "ready", "Delivered": "delivered", "Cancelled": "cancelled"}
+    if body.status in wa_event_map:
+        dispatch_whatsapp_bg(
+            notify_customer_order_event,
+            str(order.get("phone") or ""),
+            token,
+            wa_event_map[body.status],
+            float(order.get("total") or 0),
+            str(order.get("delivery_type") or "pickup"),
+            order.get("delivery_otp"),
+        )
 
     return {"token": token, "status": body.status}
 
@@ -1169,10 +1234,7 @@ def get_me(request: Request, customer: dict = Depends(get_current_customer)):
     db_cust = get_customer(customer.get("phone"))
 
     if not db_cust:
-
         raise HTTPException(status_code=404, detail="Customer not found")
-
-        
 
     address_data = None
 
@@ -1188,7 +1250,17 @@ def get_me(request: Request, customer: dict = Depends(get_current_customer)):
 
             
 
-    return {"phone": db_cust["phone"], "name": db_cust["name"], "address": address_data, "has_security_question": bool(db_cust.get("security_question"))}
+    is_temp_phone = str(db_cust["phone"]).startswith("email_")
+    return {
+        "phone": "" if is_temp_phone else db_cust["phone"],
+        "name": db_cust["name"],
+        "email": db_cust.get("email"),
+        "email_verified": bool(db_cust.get("email_verified")),
+        "phone_verified": bool(db_cust.get("phone_verified")) and not is_temp_phone,
+        "whatsapp_opt_in": bool(db_cust.get("whatsapp_opt_in", True)),
+        "address": address_data,
+        "has_security_question": bool(db_cust.get("security_question")),
+    }
 
 
 
@@ -2321,6 +2393,11 @@ async def api_jarvis_undo(body: JarvisUndoRequest, admin: dict = Depends(get_cur
 def api_jarvis_history(limit: int = 25, admin: dict = Depends(get_current_admin)):
     """Fetch recent Jarvis SuperBot action logs."""
     return get_jarvis_logs(limit=min(max(limit, 1), 100))
+
+
+# ── Mount Modular Routers (Auth v2 + WhatsApp Webhooks) ───
+app.include_router(build_auth_v2_router(check_rate_limit, create_access_token, get_current_customer))
+app.include_router(build_whatsapp_router(get_current_admin))
 
 
 # ── Serve Frontend ────────────────────────────────────────

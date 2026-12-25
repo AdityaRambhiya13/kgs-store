@@ -67,10 +67,27 @@ export const AuthProvider = ({ children }) => {
                         if (typeof data.address === 'string') {
                             try { parsed = JSON.parse(data.address); } catch { parsed = data.address; }
                         }
-                        setUser(prev => prev ? ({ ...prev, name: data.name || prev.name, address: parsed }) : prev);
+                        setUser(prev => prev ? ({
+                            ...prev,
+                            phone: data.phone || prev.phone,
+                            name: data.name || prev.name,
+                            email: data.email || prev.email,
+                            email_verified: Boolean(data.email_verified),
+                            phone_verified: Boolean(data.phone_verified),
+                            whatsapp_opt_in: data.whatsapp_opt_in !== false,
+                            address: parsed,
+                        }) : prev);
                         return;
                     }
-                    setUser(prev => prev ? ({ ...prev, name: data.name || prev.name }) : prev);
+                    setUser(prev => prev ? ({
+                        ...prev,
+                        phone: data.phone || prev.phone,
+                        name: data.name || prev.name,
+                        email: data.email || prev.email,
+                        email_verified: Boolean(data.email_verified),
+                        phone_verified: Boolean(data.phone_verified),
+                        whatsapp_opt_in: data.whatsapp_opt_in !== false,
+                    }) : prev);
                 }
             })
             .catch(() => {}) // Silently ignore network errors
@@ -86,17 +103,31 @@ export const AuthProvider = ({ children }) => {
     }, []);
 
     const completeAuth = (res) => {
-        localStorage.setItem('kgsPhone', res.phone);
+        if (res.phone != null) localStorage.setItem('kgsPhone', res.phone);
         localStorage.setItem('kgsToken', res.access_token);
         if (res.name) localStorage.setItem('kgsName', res.name);
-        
+
         let parsedAddr = null;
         if (res.address) {
-            localStorage.setItem('kgsAddress', res.address);
-            try { parsedAddr = JSON.parse(res.address); } catch { parsedAddr = res.address; }
+            const addrStr = typeof res.address === 'object' ? JSON.stringify(res.address) : res.address;
+            localStorage.setItem('kgsAddress', addrStr);
+            if (typeof res.address === 'object') {
+                parsedAddr = res.address;
+            } else {
+                try { parsedAddr = JSON.parse(res.address); } catch { parsedAddr = res.address; }
+            }
         }
 
-        setUser({ phone: res.phone, token: res.access_token, name: res.name, address: parsedAddr });
+        setUser({
+            phone: res.phone || '',
+            token: res.access_token,
+            name: res.name,
+            email: res.email || null,
+            email_verified: Boolean(res.email_verified),
+            phone_verified: Boolean(res.phone_verified),
+            whatsapp_opt_in: res.whatsapp_opt_in !== false,
+            address: parsedAddr,
+        });
     };
 
     const loginFunc = async (identifier, pin) => {

@@ -1,11 +1,15 @@
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { signup } from '../api'
+import { signup, getAuthProviders } from '../api'
 import { motion } from 'framer-motion'
 import { useAuth } from '../AuthContext'
+import GoogleSignInButton from '../components/GoogleSignInButton'
+import EmailOtpForm from '../components/EmailOtpForm'
 
 export default function SignupPage() {
     const { user, loading: authLoading, completeAuth } = useAuth()
+    const [providers, setProviders] = useState({ google_enabled: false, email_otp_enabled: false })
+    const [signupMode, setSignupMode] = useState('pin') // 'pin' | 'email'
     const [formData, setFormData] = useState({
         name: '',
         phone: '',
@@ -16,6 +20,10 @@ export default function SignupPage() {
     const [error, setError] = useState('')
     const [loading, setLoading] = useState(false)
     const navigate = useNavigate()
+
+    useEffect(() => {
+        getAuthProviders().then(p => { if (p) setProviders(p) }).catch(() => {})
+    }, [])
 
     // Redirect if already logged in (inside useEffect, never during render)
     useEffect(() => {
@@ -65,6 +73,27 @@ export default function SignupPage() {
 
                 {error && <p className="error-msg" style={{ marginBottom: 16 }}>⚠️ {error}</p>}
 
+                {providers.google_enabled && (
+                    <GoogleSignInButton
+                        text="signup_with"
+                        onSuccess={(res) => { completeAuth(res); navigate('/') }}
+                        onError={(msg) => setError(msg)}
+                    />
+                )}
+
+                {providers.email_otp_enabled && (
+                    <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+                        <button type="button" className={`btn ${signupMode === 'email' ? 'btn-primary' : 'btn-ghost'}`} style={{ flex: 1, fontSize: 12, padding: '8px' }} onClick={() => { setSignupMode('email'); setError('') }}>Gmail OTP</button>
+                        <button type="button" className={`btn ${signupMode === 'pin' ? 'btn-primary' : 'btn-ghost'}`} style={{ flex: 1, fontSize: 12, padding: '8px' }} onClick={() => { setSignupMode('pin'); setError('') }}>Phone + PIN</button>
+                    </div>
+                )}
+
+                {signupMode === 'email' && providers.email_otp_enabled ? (
+                    <EmailOtpForm
+                        onSuccess={(res) => { completeAuth(res); navigate('/') }}
+                        onError={(msg) => setError(msg)}
+                    />
+                ) : (
                 <form onSubmit={handleSubmit}>
                     <div className="confirm-phone-group" style={{ marginBottom: 16 }}>
                         <label>Full Name</label>
@@ -81,7 +110,7 @@ export default function SignupPage() {
                                 className="input" type="tel" inputMode="numeric" maxLength={10} name="phone"
                                 value={formData.phone}
                                 onChange={e => handleChange({ target: { name: 'phone', value: e.target.value.replace(/\D/g, '') } })}
-                                placeholder="9876543210" required
+                                placeholder="9820471935" required
                                 style={{ border: 'none', background: 'transparent', boxShadow: 'none' }}
                             />
                         </div>
@@ -138,6 +167,7 @@ export default function SignupPage() {
                         {loading ? 'Creating...' : 'Sign up'}
                     </motion.button>
                 </form>
+                )}
 
                 <div style={{ textAlign: 'center', marginTop: 24, fontSize: 14 }}>
                     <span style={{ color: 'var(--text-muted)' }}>Already have an account? </span>

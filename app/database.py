@@ -263,7 +263,52 @@ def init_db():
                 IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='token_version') THEN
                     ALTER TABLE customers ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='email_verified') THEN
+                    ALTER TABLE customers ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='phone_verified') THEN
+                    ALTER TABLE customers ADD COLUMN phone_verified BOOLEAN NOT NULL DEFAULT FALSE;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='google_sub') THEN
+                    ALTER TABLE customers ADD COLUMN google_sub TEXT;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='auth_provider') THEN
+                    ALTER TABLE customers ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'pin';
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='customers' AND column_name='whatsapp_opt_in') THEN
+                    ALTER TABLE customers ADD COLUMN whatsapp_opt_in BOOLEAN NOT NULL DEFAULT TRUE;
+                END IF;
             END $$;
+
+            -- Verification codes (Email OTP, WhatsApp OTP, WhatsApp tap-to-verify)
+            CREATE TABLE IF NOT EXISTS verification_codes (
+                id SERIAL PRIMARY KEY,
+                purpose TEXT NOT NULL,
+                target TEXT NOT NULL,
+                account_key TEXT,
+                code_hash TEXT NOT NULL,
+                link_token TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NOT NULL,
+                consumed_at TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            -- WhatsApp webhook deduplication & audit log
+            CREATE TABLE IF NOT EXISTS whatsapp_webhook_dedup (
+                message_id TEXT PRIMARY KEY,
+                received_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS whatsapp_message_log (
+                id SERIAL PRIMARY KEY,
+                direction TEXT NOT NULL,
+                phone TEXT,
+                event_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                detail TEXT,
+                created_at TEXT NOT NULL
+            );
 
             -- Token counter
             CREATE TABLE IF NOT EXISTS counters (
@@ -374,6 +419,9 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_shopping_lists_phone ON shopping_lists (phone);
             CREATE INDEX IF NOT EXISTS idx_orders_timestamp ON orders (timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_customers_email ON customers (email);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_google_sub_unique ON customers (google_sub) WHERE google_sub IS NOT NULL AND google_sub != '';
+            CREATE INDEX IF NOT EXISTS idx_verification_codes_lookup ON verification_codes (purpose, target, consumed_at);
+            CREATE INDEX IF NOT EXISTS idx_verification_codes_link ON verification_codes (link_token) WHERE link_token IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_jarvis_logs_status ON jarvis_action_logs (status, id DESC);
             CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (id DESC);
         """

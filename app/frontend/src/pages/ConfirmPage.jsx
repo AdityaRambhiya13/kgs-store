@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useCart } from '../CartContext'
 import { placeOrder, cancelOrder, getStoreConfig } from '../api'
+import PhoneVerifyCard from '../components/PhoneVerifyCard'
 import { formatINR } from '../utils/pricing'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useAuth } from '../AuthContext'
@@ -54,7 +55,7 @@ function CheckmarkSVG() {
 
 export default function ConfirmPage() {
     const { cartItems, cartTotal, clearCart } = useCart()
-    const { user, updateAddress } = useAuth()
+    const { user, updateAddress, completeAuth } = useAuth()
     const navigate = useNavigate()
     const location = useLocation()
     const reorderNotice = location.state?.reorderNotice || ''
@@ -279,6 +280,15 @@ export default function ConfirmPage() {
                             </div>
                             <h2 style={{ fontSize: 24, fontWeight: 800, marginBottom: 8 }}>📋 Confirm Your Order</h2>
                             <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 24 }}>Review your items and place your order</p>
+
+                            {user && !user.phone_verified && (
+                                <PhoneVerifyCard
+                                    initialPhone={user.phone || ''}
+                                    onVerified={(res) => {
+                                        if (res?.access_token) completeAuth(res)
+                                    }}
+                                />
+                            )}
 
                             {/* Order Summary */}
                             <div className="confirm-order-summary">

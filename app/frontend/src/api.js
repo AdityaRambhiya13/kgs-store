@@ -276,3 +276,25 @@ export const createListFromOrder = (orderToken) =>
 // ── Deterministic Paste-List-to-Cart Matcher (P2) ──────────────
 export const matchGroceryList = (text) =>
     request('POST', '/api/catalog/match-list', { text })
+
+// ── Auth v2 (Google Sign-In, Email OTP, Verified Phone) ────────
+export const getAuthProviders = () =>
+    request('GET', '/api/auth/providers')
+
+export const googleLogin = (credential) =>
+    request('POST', '/api/auth/google', { credential })
+
+export const sendEmailOtp = (email) =>
+    request('POST', '/api/auth/email-otp/send', { email })
+
+export const verifyEmailOtp = (email, otp, name = '') =>
+    request('POST', '/api/auth/email-otp/verify', { email, otp, name })
+
+export const startPhoneVerification = (phone, mode = 'whatsapp_link') =>
+    request('POST', '/api/auth/phone/start-verification', { phone, mode })
+
+export const confirmPhoneOtp = (phone, otp) =>
+    request('POST', '/api/auth/phone/confirm-otp', { phone, otp })
+
+export const getPhoneVerificationStatus = () =>
+    request('GET', `/api/auth/phone/verification-status?t=${Date.now()}`)

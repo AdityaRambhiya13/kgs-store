@@ -1,6 +1,9 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
+import { getAuthProviders } from '../api'
+import GoogleSignInButton from '../components/GoogleSignInButton'
+import EmailOtpForm from '../components/EmailOtpForm'
 import { motion } from 'framer-motion'
 
 export default function LoginPage() {
@@ -8,11 +11,17 @@ export default function LoginPage() {
     const [pin, setPin] = useState('')
     const [error, setError] = useState('')
     const [loading, setLoading] = useState(false)
+    const [authMode, setAuthMode] = useState('pin') // 'pin' | 'email'
+    const [providers, setProviders] = useState({ google_enabled: false, email_otp_enabled: false })
 
-    const { login } = useAuth()
+    const { login, completeAuth } = useAuth()
     const navigate = useNavigate()
     const location = useLocation()
     const from = location.state?.from?.pathname || '/'
+
+    useEffect(() => {
+        getAuthProviders().then(p => { if (p) setProviders(p) }).catch(() => {})
+    }, [])
 
     const handleSubmit = async (e) => {
         e.preventDefault()
@@ -45,6 +54,26 @@ export default function LoginPage() {
 
                     {error && <p className="error-msg" style={{ marginBottom: 16 }}>⚠️ {error}</p>}
 
+                    {providers.google_enabled && (
+                        <GoogleSignInButton
+                            onSuccess={(res) => { completeAuth(res); navigate(from, { replace: true }) }}
+                            onError={(msg) => setError(msg)}
+                        />
+                    )}
+
+                    {providers.email_otp_enabled && (
+                        <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+                            <button type="button" className={`btn ${authMode === 'email' ? 'btn-primary' : 'btn-ghost'}`} style={{ flex: 1, fontSize: 12, padding: '8px' }} onClick={() => { setAuthMode('email'); setError('') }}>Gmail OTP</button>
+                            <button type="button" className={`btn ${authMode === 'pin' ? 'btn-primary' : 'btn-ghost'}`} style={{ flex: 1, fontSize: 12, padding: '8px' }} onClick={() => { setAuthMode('pin'); setError('') }}>Phone + PIN</button>
+                        </div>
+                    )}
+
+                    {authMode === 'email' && providers.email_otp_enabled ? (
+                        <EmailOtpForm
+                            onSuccess={(res) => { completeAuth(res); navigate(from, { replace: true }) }}
+                            onError={(msg) => setError(msg)}
+                        />
+                    ) : (
                     <form onSubmit={handleSubmit}>
                         <div className="confirm-phone-group" style={{ marginBottom: 16 }}>
                             <label>Phone Number</label>
@@ -83,6 +112,7 @@ export default function LoginPage() {
                             {loading ? 'Logging in...' : 'Login'}
                         </motion.button>
                     </form>
+                    )}
 
                     <div style={{ textAlign: 'center', marginTop: 24, fontSize: 14 }}>
                         <span style={{ color: 'var(--text-muted)' }}>Don't have an account? </span>
