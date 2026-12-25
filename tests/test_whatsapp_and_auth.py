@@ -81,19 +81,37 @@ def test_otp_generation_and_salted_constant_time_verify():
 
 
 def test_whatsapp_payload_builders_meta_and_mbg_simple():
-    meta_cfg = {"provider": "mbg", "template_lang": "en"}
-    p = build_template_payload("9820123456", "order_placed", ["105", "Rs.450"], cfg=meta_cfg)
+    from services.whatsapp import _resolve_endpoint
+
+    # Exact ChatHub / MBG Card contract
+    mbg_cfg = {"provider": "mbg", "api_url": "https://consolewebwhatsapp.digitalmbg.com/api", "template_lang": "en"}
+    assert _resolve_endpoint(mbg_cfg, "text") == "https://consolewebwhatsapp.digitalmbg.com/api/whatsapp/send_text"
+    assert _resolve_endpoint(mbg_cfg, "template") == "https://consolewebwhatsapp.digitalmbg.com/api/whatsapp/send_meta_templet"
+    assert _resolve_endpoint(mbg_cfg, "templates") == "https://consolewebwhatsapp.digitalmbg.com/api/whatsapp/get_my_meta_templets"
+    mbg_tpl = build_template_payload("9820471935", "login", ["123456"], cfg=mbg_cfg, sender_name="Aditya")
+    assert mbg_tpl == {
+        "templateName": "login",
+        "to": "919820471935",
+        "variables": {"body": ["123456"]},
+        "senderName": "Aditya",
+    }
+    mbg_txt = build_text_payload("9820471935", "Hello KGS", cfg=mbg_cfg)
+    assert mbg_txt == {"text": "Hello KGS", "senderId": "919820471935"}
+
+    # Direct Meta Cloud API contract
+    meta_cfg = {"provider": "meta", "template_lang": "en"}
+    p = build_template_payload("9820471935", "order_placed", ["105", "Rs.450"], cfg=meta_cfg)
     assert p["messaging_product"] == "whatsapp"
-    assert p["to"] == "919820123456"
+    assert p["to"] == "919820471935"
     assert p["template"]["name"] == "order_placed"
     assert p["template"]["components"][0]["parameters"][1]["text"] == "Rs.450"
 
     simple_cfg = {"provider": "mbg_simple", "template_lang": "en"}
-    sp = build_template_payload("9820123456", "order_placed", ["105", "Rs.450"], cfg=simple_cfg)
-    assert sp["to"] == "919820123456"
+    sp = build_template_payload("9820471935", "order_placed", ["105", "Rs.450"], cfg=simple_cfg)
+    assert sp["to"] == "919820471935"
     assert sp["variables"] == ["105", "Rs.450"]
 
-    tp = build_text_payload("9820123456", "Hello KGS", cfg=meta_cfg)
+    tp = build_text_payload("9820471935", "Hello KGS", cfg=meta_cfg)
     assert tp["text"]["body"] == "Hello KGS"
 
 

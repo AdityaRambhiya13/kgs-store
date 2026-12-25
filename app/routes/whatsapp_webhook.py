@@ -22,6 +22,7 @@ from services.phone_validation import is_junk_phone
 from services.whatsapp import (
     dispatch_whatsapp_bg,
     get_whatsapp_config,
+    list_provider_templates,
     notify_admin_new_order,
     parse_incoming_webhook,
     send_text,
@@ -185,6 +186,11 @@ def build_whatsapp_router(get_current_admin) -> APIRouter:
             },
             "stats": stats,
         }
+
+    @r.get("/api/admin/whatsapp/templates")
+    async def admin_whatsapp_templates(admin: dict = Depends(get_current_admin)):
+        """List approved Meta templates directly from ChatHub/MBG Card."""
+        return await asyncio.to_thread(list_provider_templates)
 
     @r.post("/api/admin/whatsapp/test")
     async def admin_whatsapp_test(admin: dict = Depends(get_current_admin)):

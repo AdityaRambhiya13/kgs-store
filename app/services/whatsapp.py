@@ -19,18 +19,31 @@ from services.phone_validation import normalize_indian_phone, to_whatsapp_e164
 logger = logging.getLogger("kgs.whatsapp")
 
 
+MBG_DEFAULT_BASE_URL = "https://consolewebwhatsapp.digitalmbg.com/api"
+
+
 def get_whatsapp_config() -> dict:
     """Read current WhatsApp integration settings from environment."""
     provider = os.getenv("WHATSAPP_PROVIDER", "mbg").strip().lower()
-    api_url = os.getenv("WHATSAPP_API_URL", "").strip()
+    api_url = os.getenv("WHATSAPP_API_URL", "").strip().rstrip("/")
     api_key = os.getenv("WHATSAPP_API_KEY", "").strip()
     phone_number_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
     business_phone = normalize_indian_phone(os.getenv("WHATSAPP_BUSINESS_PHONE", "919987502271"))
     admin_phone = normalize_indian_phone(os.getenv("ADMIN_WHATSAPP_PHONE", ""))
 
-    # Default Meta Graph URL if direct Meta mode is selected and no override URL is given
-    if provider == "meta" and not api_url and phone_number_id:
-        api_url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    # Provider-specific default base URLs and auth headers
+    if provider == "mbg":
+        if not api_url:
+            api_url = MBG_DEFAULT_BASE_URL
+        default_header, default_scheme = "x-api-key", ""
+    else:
+        if provider == "meta" and not api_url and phone_number_id:
+            api_url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+        default_header, default_scheme = "Authorization", "Bearer"
+
+    auth_header = os.getenv("WHATSAPP_AUTH_HEADER", "").strip() or default_header
+    auth_scheme_raw = os.getenv("WHATSAPP_AUTH_SCHEME")
+    auth_scheme = auth_scheme_raw.strip() if auth_scheme_raw is not None else default_scheme
 
     enabled = bool(api_url and api_key)
     return {
@@ -38,8 +51,8 @@ def get_whatsapp_config() -> dict:
         "enabled": enabled,
         "api_url": api_url,
         "api_key": api_key,
-        "auth_header": os.getenv("WHATSAPP_AUTH_HEADER", "Authorization").strip(),
-        "auth_scheme": os.getenv("WHATSAPP_AUTH_SCHEME", "Bearer").strip(),
+        "auth_header": auth_header,
+        "auth_scheme": auth_scheme,
         "phone_number_id": phone_number_id,
         "business_phone": business_phone,
         "admin_phone": admin_phone,
@@ -54,6 +67,22 @@ def get_whatsapp_config() -> dict:
         "tpl_payment_rejected": os.getenv("WHATSAPP_TPL_PAYMENT_REJECTED", "").strip(),
         "tpl_otp": os.getenv("WHATSAPP_TPL_OTP", "").strip(),
     }
+
+
+def _resolve_endpoint(cfg: dict, kind: str) -> str:
+    """Resolve exact endpoint URL for send_text, send_template, or list_templates."""
+    base = cfg["api_url"].rstrip("/")
+    if cfg["provider"] == "mbg":
+        # Allow user to pass either base URL (/api) or full endpoint path
+        if base.endswith("/whatsapp/send_text") or base.endswith("/whatsapp/send_meta_templet"):
+            base = base.rsplit("/whatsapp/", 1)[0]
+        if kind == "text":
+            return f"{base}/whatsapp/send_text"
+        if kind == "template":
+            return f"{base}/whatsapp/send_meta_templet"
+        if kind == "templates":
+            return f"{base}/whatsapp/get_my_meta_templets"
+    return base
 
 
 def _build_headers(cfg: dict) -> dict:
@@ -71,13 +100,22 @@ def build_template_payload(
     template_name: str,
     params: List[str],
     cfg: Optional[dict] = None,
+    sender_name: Optional[str] = None,
 ) -> dict:
-    """Build Meta Cloud API compatible template payload (also used by most Indian BSPs)."""
+    """Build exact template JSON for ChatHub/MBG Card or Meta Cloud API."""
     c = cfg or get_whatsapp_config()
     dest = to_whatsapp_e164(to_phone)
     str_params = [str(p)[:1024] for p in params]
+    if c["provider"] == "mbg":
+        payload: dict = {
+            "templateName": template_name,
+            "to": dest,
+            "variables": {"body": str_params},
+        }
+        if sender_name:
+            payload["senderName"] = str(sender_name)[:80]
+        return payload
     if c["provider"] == "mbg_simple":
-        # Flat fallback shape if a BSP expects simplified template JSON
         return {
             "to": dest,
             "template_name": template_name,
@@ -106,6 +144,11 @@ def build_text_payload(to_phone: str, body: str, cfg: Optional[dict] = None) -> 
     c = cfg or get_whatsapp_config()
     dest = to_whatsapp_e164(to_phone)
     text = str(body or "")[:4096]
+    if c["provider"] == "mbg":
+        return {
+            "text": text,
+            "senderId": dest,
+        }
     if c["provider"] == "mbg_simple":
         return {"to": dest, "type": "text", "message": text}
     return {
@@ -140,12 +183,13 @@ def _log_safe(direction: str, phone: str, event_type: str, ok: bool, detail: str
         pass
 
 
-def send_template(to_phone: str, template_name: str, params: List[str], event_type: str = "template") -> dict:
+def send_template(to_phone: str, template_name: str, params: List[str], event_type: str = "template", sender_name: Optional[str] = None) -> dict:
     cfg = get_whatsapp_config()
     if not cfg["enabled"] or not to_phone or not template_name:
         return {"ok": False, "skipped": True, "reason": "not_configured"}
-    payload = build_template_payload(to_phone, template_name, params, cfg)
-    res = _post_with_retry(cfg["api_url"], _build_headers(cfg), payload)
+    payload = build_template_payload(to_phone, template_name, params, cfg, sender_name=sender_name)
+    url = _resolve_endpoint(cfg, "template")
+    res = _post_with_retry(url, _build_headers(cfg), payload)
     _log_safe("outbound", to_phone, event_type, bool(res.get("ok")), res.get("error", ""))
     return res
 
@@ -155,9 +199,25 @@ def send_text(to_phone: str, message: str, event_type: str = "text") -> dict:
     if not cfg["enabled"] or not to_phone or not message:
         return {"ok": False, "skipped": True, "reason": "not_configured"}
     payload = build_text_payload(to_phone, message, cfg)
-    res = _post_with_retry(cfg["api_url"], _build_headers(cfg), payload)
+    url = _resolve_endpoint(cfg, "text")
+    res = _post_with_retry(url, _build_headers(cfg), payload)
     _log_safe("outbound", to_phone, event_type, bool(res.get("ok")), res.get("error", ""))
     return res
+
+
+def list_provider_templates() -> dict:
+    """Fetch approved WhatsApp templates from MBG Card (/whatsapp/get_my_meta_templets)."""
+    cfg = get_whatsapp_config()
+    if not cfg["enabled"] or cfg["provider"] != "mbg":
+        return {"ok": False, "skipped": True, "templates": []}
+    try:
+        url = _resolve_endpoint(cfg, "templates")
+        resp = requests.get(url, headers=_build_headers(cfg), timeout=8)
+        if 200 <= resp.status_code < 300:
+            return {"ok": True, "data": resp.json()}
+        return {"ok": False, "status_code": resp.status_code, "error": resp.text[:300]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def dispatch_whatsapp_bg(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
