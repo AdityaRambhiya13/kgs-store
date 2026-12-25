@@ -298,3 +298,28 @@ export const confirmPhoneOtp = (phone, otp) =>
 
 export const getPhoneVerificationStatus = () =>
     request('GET', `/api/auth/phone/verification-status?t=${Date.now()}`)
+
+// ── AI Store Analyst (Tool-Calling + Memory) ───────────────────
+export const getAiStatus = (adminToken) =>
+    request('GET', `/api/admin/ai/status?t=${Date.now()}`, null, null, adminToken)
+
+export const sendAiChat = (payload, adminToken) =>
+    request('POST', '/api/admin/ai/chat', payload, null, adminToken)
+
+export const getAiConversations = (adminToken, limit = 20) =>
+    request('GET', `/api/admin/ai/conversations?limit=${limit}&t=${Date.now()}`, null, null, adminToken)
+
+export const getAiConversationDetail = (convId, adminToken) =>
+    request('GET', `/api/admin/ai/conversations/${convId}?t=${Date.now()}`, null, null, adminToken)
+
+export const deleteAiConversation = (convId, adminToken) =>
+    request('DELETE', `/api/admin/ai/conversations/${convId}`, null, null, adminToken)
+
+export const getAiRules = (adminToken) =>
+    request('GET', `/api/admin/ai/rules?t=${Date.now()}`, null, null, adminToken)
+
+export const addAiRule = (ruleText, adminToken) =>
+    request('POST', '/api/admin/ai/rules', { rule_text: ruleText }, null, adminToken)
+
+export const deleteAiRule = (ruleId, adminToken) =>
+    request('DELETE', `/api/admin/ai/rules/${ruleId}`, null, null, adminToken)

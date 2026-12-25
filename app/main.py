@@ -104,6 +104,7 @@ from models import (
 from websocket import manager
 from routes.auth_v2 import build_auth_v2_router
 from routes.whatsapp_webhook import build_whatsapp_router
+from routes.ai_agent import build_ai_agent_router
 from services.whatsapp import (
     dispatch_whatsapp_bg,
     notify_admin_new_order,
@@ -2395,9 +2396,10 @@ def api_jarvis_history(limit: int = 25, admin: dict = Depends(get_current_admin)
     return get_jarvis_logs(limit=min(max(limit, 1), 100))
 
 
-# ── Mount Modular Routers (Auth v2 + WhatsApp Webhooks) ───
+# ── Mount Modular Routers (Auth v2 + WhatsApp Webhooks + AI Analyst) ───
 app.include_router(build_auth_v2_router(check_rate_limit, create_access_token, get_current_customer))
 app.include_router(build_whatsapp_router(get_current_admin))
+app.include_router(build_ai_agent_router(get_current_admin, check_rate_limit))
 
 
 # ── Serve Frontend ────────────────────────────────────────

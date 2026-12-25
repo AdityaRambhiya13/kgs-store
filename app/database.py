@@ -410,6 +410,29 @@ def init_db():
                 PRIMARY KEY (list_id, product_id)
             );
 
+            -- AI Store Analyst Memory & Durable Rules
+            CREATE TABLE IF NOT EXISTS ai_conversations (
+                id SERIAL PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT 'New Chat',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_messages (
+                id SERIAL PRIMARY KEY,
+                conversation_id INTEGER NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tool_trace_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_store_rules (
+                id SERIAL PRIMARY KEY,
+                rule_text TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
             -- Performance indexes (Wave 4 / P1)
             CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders (phone);
             CREATE INDEX IF NOT EXISTS idx_orders_phone_id ON orders (phone, id DESC);
@@ -424,6 +447,7 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_verification_codes_link ON verification_codes (link_token) WHERE link_token IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_jarvis_logs_status ON jarvis_action_logs (status, id DESC);
             CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (id DESC);
+            CREATE INDEX IF NOT EXISTS idx_ai_messages_conv ON ai_messages (conversation_id, id);
         """
         cursor.execute(setup_sql)
 

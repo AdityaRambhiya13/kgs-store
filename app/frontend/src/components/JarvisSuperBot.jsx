@@ -6,6 +6,7 @@ import {
     undoJarvisAction,
     getJarvisHistory,
 } from '../api'
+import AiAnalystPanel from './AiAnalystPanel'
 import './JarvisSuperBot.css'
 
 const GRACE_SECONDS = 12
@@ -694,6 +695,13 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                     {lang === 'hi-IN' ? 'हिंदी' : 'EN/HI'}
                                 </button>
                                 <button
+                                    className={`jarvis-chip-btn ${view === 'analyst' ? 'active' : ''}`}
+                                    onClick={() => setView(v => (v === 'analyst' ? 'chat' : 'analyst'))}
+                                    title="AI Store Analyst — live database Q&A with persistent memory"
+                                >
+                                    🧠 Analyst
+                                </button>
+                                <button
                                     className={`jarvis-chip-btn ${view === 'history' ? 'active' : ''}`}
                                     onClick={toggleHistory}
                                     title="View Action Log & Undo"
@@ -710,6 +718,10 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                             </div>
                         </div>
 
+                        {view === 'analyst' ? (
+                            <AiAnalystPanel adminToken={adminToken} />
+                        ) : (
+                        <>
                         {/* Mode toggles */}
                         <div className="jarvis-modebar">
                             <label className="jarvis-toggle-label">
@@ -1040,6 +1052,8 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                 {busy ? '...' : 'Go'}
                             </button>
                         </form>
+                        </>
+                        )}
                     </motion.div>
                 )}
             </AnimatePresence>
