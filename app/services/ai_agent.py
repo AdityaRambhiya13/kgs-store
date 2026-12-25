@@ -33,11 +33,23 @@ from db_ai_agent import (
     list_store_rules,
 )
 from db_auth_whatsapp import get_whatsapp_stats
+from services.ai_actions import (
+    propose_order_status_change,
+    propose_product_updates,
+    propose_whatsapp_nudge,
+)
+from services.ai_research import (
+    fetch_paper_details,
+    get_growth_diagnostics,
+    log_growth_experiment,
+    search_research_papers,
+)
+from services.ai_security import run_security_audit
 from services.whatsapp import get_whatsapp_config
 
 IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-MAX_TOOL_STEPS = 5
+MAX_TOOL_STEPS = 7
 MAX_HISTORY_TURNS = 16
 
 
@@ -325,6 +337,15 @@ TOOL_REGISTRY: Dict[str, Callable[..., dict]] = {
     "get_audit_history": _tool_get_audit_history,
     "get_whatsapp_status_and_logs": _tool_get_whatsapp_status_and_logs,
     "save_store_rule": _tool_save_store_rule,
+    # Phase 2: Human-in-the-loop proposals, Security Sentinel, Research & Growth
+    "propose_product_updates": propose_product_updates,
+    "propose_order_status_change": propose_order_status_change,
+    "propose_whatsapp_nudge": propose_whatsapp_nudge,
+    "run_security_audit": run_security_audit,
+    "search_research_papers": search_research_papers,
+    "fetch_paper_details": fetch_paper_details,
+    "get_growth_diagnostics": get_growth_diagnostics,
+    "log_growth_experiment": log_growth_experiment,
 }
 
 TOOL_DECLARATIONS = [
@@ -420,6 +441,104 @@ TOOL_DECLARATIONS = [
             "required": ["rule_text"],
         },
     },
+    {
+        "name": "propose_product_updates",
+        "description": "Propose price, MRP, stock, visibility, or name changes for one or more products. NEVER changes live data immediately — queues a preview for Admin to Approve or Reject.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "changes": {
+                    "type": "ARRAY",
+                    "description": "List of objects containing product_id plus updated fields (price, mrp, in_stock, is_visible, stock_qty, name).",
+                    "items": {"type": "OBJECT"},
+                },
+                "reason": {"type": "STRING", "description": "Short reason for this proposal."},
+            },
+            "required": ["changes"],
+        },
+    },
+    {
+        "name": "propose_order_status_change",
+        "description": "Propose updating an order's status (Processing, Ready for Pickup, Delivered, Cancelled). Queues for Admin approval first.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "order_token": {"type": "STRING", "description": "Order token number."},
+                "new_status": {"type": "STRING", "description": "One of: Processing, Ready for Pickup, Delivered, Cancelled."},
+                "reason": {"type": "STRING", "description": "Short explanation."},
+            },
+            "required": ["order_token", "new_status"],
+        },
+    },
+    {
+        "name": "propose_whatsapp_nudge",
+        "description": "Propose sending a single WhatsApp message to an opted-in customer. Queues for Admin approval before sending.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "phone": {"type": "STRING", "description": "10-digit Indian phone number."},
+                "message": {"type": "STRING", "description": "Message text to send."},
+                "reason": {"type": "STRING", "description": "Short explanation."},
+            },
+            "required": ["phone", "message"],
+        },
+    },
+    {
+        "name": "run_security_audit",
+        "description": "Scan live runtime config hygiene (without exposing secrets), duplicate UTR fraud, junk-phone orders, repeat cancellations, zero/steep-discount prices, OTP brute-force attempts, and delivery failures.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "search_research_papers",
+        "description": "Search real verified peer-reviewed papers (OpenAlex) or preprints (arXiv) for e-commerce, quick-commerce, retention, pricing, SEO, or retail operations research.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Academic search topic."},
+                "max_results": {"type": "INTEGER", "description": "1 to 10 (default 5)."},
+                "source": {"type": "STRING", "description": "openalex (default) or arxiv."},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "fetch_paper_details",
+        "description": "Fetch full verified abstract, citations, DOI, and open-access link for a paper returned by search_research_papers.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "identifier": {"type": "STRING", "description": "OpenAlex ID (e.g. W2741809807), DOI URL, or arXiv ID."},
+                "source": {"type": "STRING", "description": "openalex or arxiv."},
+            },
+            "required": ["identifier"],
+        },
+    },
+    {
+        "name": "get_growth_diagnostics",
+        "description": "Analyze KGS traffic, repeat purchase rate, AOV, peak ordering hours (IST), zero-order categories, out-of-stock misses, customer verification funnel, and existing growth experiments.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "days": {"type": "INTEGER", "description": "Lookback period in days (default 30)."},
+            },
+        },
+    },
+    {
+        "name": "log_growth_experiment",
+        "description": "Save a testable growth experiment (with baseline, target metric, and verified DOI/citation if based on research).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "title": {"type": "STRING"},
+                "hypothesis": {"type": "STRING"},
+                "metric_name": {"type": "STRING"},
+                "baseline_value": {"type": "STRING"},
+                "target_value": {"type": "STRING"},
+                "source_citation": {"type": "STRING"},
+            },
+            "required": ["title", "hypothesis", "metric_name"],
+        },
+    },
 ]
 
 
@@ -431,17 +550,19 @@ def _build_system_prompt(rules: List[dict]) -> str:
         else "(No custom store rules saved yet.)"
     )
     return (
-        "You are K — the sharp, trustworthy AI Store Manager for Ketan General Stores (Dombivli, India).\n"
+        "You are K — the principal AI Store Manager, Security Sentinel, Growth Consultant, and Research Analyst for Ketan General Stores (Dombivli, India).\n"
         f"Current date & time: {now_ist}.\n\n"
-        "STRICT ACCURACY RULES:\n"
-        "1. NEVER invent, estimate, or guess any number, order, customer, price, stock, or log. ALWAYS call tools first.\n"
+        "STRICT ACCURACY & SAFETY RULES:\n"
+        "1. NEVER invent, estimate, or guess any number, order, customer, price, stock, log, or research paper. ALWAYS call tools first.\n"
         "2. Do NOT do mental arithmetic when a tool already gives totals/counts; copy exact values returned by tools.\n"
         "3. Cite specific IDs whenever available (e.g., Order #202, Product #41, Rs.1,260).\n"
         "4. If a tool returns empty results, say clearly that no matching records were found.\n"
         "5. Match the owner's language naturally (English, Hinglish, Hindi, or Marathi).\n"
-        "6. Keep answers crisp, well-structured, and practical — like an experienced shop manager reporting to the owner.\n"
+        "6. Keep answers crisp, well-structured, and practical — like an experienced CEO advisor & shop manager.\n"
         "7. If the owner tells you to remember a lasting rule, supplier detail, or VIP customer note, call save_store_rule.\n"
-        "8. You are in Read & Memory mode here: if the owner asks to modify prices/stock directly, note they can run that in the 'K Ops' tab with preview & undo.\n\n"
+        "8. ACTIONS ARE APPROVAL-GATED: when the owner asks to change prices/stock/orders or message a customer, use propose_product_updates / propose_order_status_change / propose_whatsapp_nudge and tell them to tap Approve in the Proposals tab (never claim a change is already live!).\n"
+        "9. SECURITY AUDITS: use run_security_audit to inspect live posture & fraud anomalies. Never claim source code has zero bugs — remind the owner CI scanners (pip-audit, npm audit, Semgrep) handle code CVEs.\n"
+        "10. RESEARCH & GAPS: when asked about research papers or increasing traffic, combine get_growth_diagnostics + search_research_papers + fetch_paper_details. ONLY cite real titles, authors, years, and DOIs/URLs returned by tools. Explicitly list: (a) Key findings, (b) Limitations & research gaps, (c) Concrete testable experiment for KGS (save via log_growth_experiment if requested).\n\n"
         "SAVED STORE MEMORY / RULES:\n"
         f"{rules_block}"
     )

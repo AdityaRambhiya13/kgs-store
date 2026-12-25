@@ -323,3 +323,18 @@ export const addAiRule = (ruleText, adminToken) =>
 
 export const deleteAiRule = (ruleId, adminToken) =>
     request('DELETE', `/api/admin/ai/rules/${ruleId}`, null, null, adminToken)
+
+export const getAiProposals = (adminToken, status = '') =>
+    request('GET', `/api/admin/ai/proposals?t=${Date.now()}${status ? `&status=${encodeURIComponent(status)}` : ''}`, null, null, adminToken)
+
+export const approveAiProposal = (proposalId, adminToken) =>
+    request('POST', `/api/admin/ai/proposals/${proposalId}/approve`, null, null, adminToken)
+
+export const rejectAiProposal = (proposalId, adminToken) =>
+    request('POST', `/api/admin/ai/proposals/${proposalId}/reject`, null, null, adminToken)
+
+export const runAiSecurityAudit = (adminToken) =>
+    request('GET', `/api/admin/ai/security-audit?t=${Date.now()}`, null, null, adminToken)
+
+export const getAiExperiments = (adminToken) =>
+    request('GET', `/api/admin/ai/experiments?t=${Date.now()}`, null, null, adminToken)

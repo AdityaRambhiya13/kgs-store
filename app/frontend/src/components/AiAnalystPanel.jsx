@@ -8,21 +8,24 @@ import {
     getAiRules,
     addAiRule,
     deleteAiRule,
+    getAiProposals,
 } from '../api'
+import { AiProposalsView, AiSecurityView } from './AiProposalsView'
 
 const STARTER_PROMPTS = [
     "Today vs yesterday sales",
+    "Run a security & fraud audit",
+    "How can we increase traffic? Check papers & gaps",
     "Pending UPI orders",
     "Out of stock items",
-    "WhatsApp delivery logs",
-    "Recent price changes",
 ]
 
 export default function AiAnalystPanel({ adminToken }) {
     const [status, setStatus] = useState(null)
-    const [subView, setSubView] = useState('chat') // 'chat' | 'chats' | 'rules'
+    const [subView, setSubView] = useState('chat') // 'chat' | 'proposals' | 'security' | 'chats' | 'rules'
     const [convId, setConvId] = useState(null)
     const [conversations, setConversations] = useState([])
+    const [proposals, setProposals] = useState([])
     const [messages, setMessages] = useState([])
     const [rules, setRules] = useState([])
     const [input, setInput] = useState('')
@@ -58,11 +61,21 @@ export default function AiAnalystPanel({ adminToken }) {
         }
     }, [adminToken])
 
+    const loadProposals = useCallback(async () => {
+        try {
+            const list = await getAiProposals(adminToken)
+            setProposals(Array.isArray(list) ? list : [])
+        } catch {
+            setProposals([])
+        }
+    }, [adminToken])
+
     useEffect(() => {
         loadStatus()
         loadConversations()
         loadRules()
-    }, [loadStatus, loadConversations, loadRules])
+        loadProposals()
+    }, [loadStatus, loadConversations, loadRules, loadProposals])
 
     useEffect(() => {
         endRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -92,6 +105,7 @@ export default function AiAnalystPanel({ adminToken }) {
             ])
             loadConversations()
             loadRules()
+            loadProposals()
         } catch (err) {
             setError(err?.message || 'Could not reach AI Analyst.')
         } finally {
@@ -159,14 +173,28 @@ export default function AiAnalystPanel({ adminToken }) {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             {/* Sub-navigation strip */}
-            <div className="jarvis-modebar" style={{ justifyContent: 'space-between', gap: 6 }}>
-                <div style={{ display: 'flex', gap: 6 }}>
+            <div className="jarvis-modebar" style={{ justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                     <button
                         type="button"
                         className={`jarvis-chip-btn ${subView === 'chat' ? 'active' : ''}`}
                         onClick={() => setSubView('chat')}
                     >
                         Chat
+                    </button>
+                    <button
+                        type="button"
+                        className={`jarvis-chip-btn ${subView === 'proposals' ? 'active' : ''}`}
+                        onClick={() => { loadProposals(); setSubView('proposals') }}
+                    >
+                        Actions ({proposals.filter(p => p.status === 'pending').length})
+                    </button>
+                    <button
+                        type="button"
+                        className={`jarvis-chip-btn ${subView === 'security' ? 'active' : ''}`}
+                        onClick={() => setSubView('security')}
+                    >
+                        Security
                     </button>
                     <button
                         type="button"
@@ -194,6 +222,14 @@ export default function AiAnalystPanel({ adminToken }) {
                         <strong>Setup needed:</strong> Add <code>GEMINI_API_KEY</code> in Railway → Variables
                         (create a free key at <strong>aistudio.google.com/apikey</strong> using your existing KGS Google Cloud project).
                     </div>
+                )}
+
+                {subView === 'proposals' && (
+                    <AiProposalsView proposals={proposals} adminToken={adminToken} onRefresh={loadProposals} />
+                )}
+
+                {subView === 'security' && (
+                    <AiSecurityView adminToken={adminToken} />
                 )}
 
                 {subView === 'chats' && (

@@ -12,9 +12,13 @@ from db_ai_agent import (
     get_conversation,
     get_conversation_messages,
     list_conversations,
+    list_growth_experiments,
+    list_proposals,
     list_store_rules,
 )
+from services.ai_actions import approve_and_execute_proposal, reject_proposal
 from services.ai_agent import get_ai_config, run_ai_analyst_turn
+from services.ai_security import run_security_audit
 
 
 class AiChatRequest(BaseModel):
@@ -86,5 +90,31 @@ def build_ai_agent_router(get_current_admin, check_rate_limit) -> APIRouter:
         if not delete_store_rule(rule_id):
             raise HTTPException(status_code=404, detail="Rule not found")
         return {"deleted": True, "id": rule_id}
+
+    @r.get("/proposals")
+    def ai_proposals_list(status: Optional[str] = None, limit: int = 30, admin: dict = Depends(get_current_admin)):
+        return list_proposals(status=status, limit=limit)
+
+    @r.post("/proposals/{proposal_id}/approve")
+    async def ai_proposal_approve(proposal_id: int, admin: dict = Depends(get_current_admin)):
+        res = await asyncio.to_thread(approve_and_execute_proposal, proposal_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Could not approve proposal"))
+        return res
+
+    @r.post("/proposals/{proposal_id}/reject")
+    async def ai_proposal_reject(proposal_id: int, admin: dict = Depends(get_current_admin)):
+        res = await asyncio.to_thread(reject_proposal, proposal_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Could not reject proposal"))
+        return res
+
+    @r.get("/security-audit")
+    async def ai_security_audit(admin: dict = Depends(get_current_admin)):
+        return await asyncio.to_thread(run_security_audit)
+
+    @r.get("/experiments")
+    def ai_experiments_list(limit: int = 30, admin: dict = Depends(get_current_admin)):
+        return list_growth_experiments(limit=limit)
 
     return r

@@ -233,3 +233,184 @@ def get_recent_whatsapp_logs(limit: int = 15) -> List[dict]:
         return []
     finally:
         release_connection(conn)
+
+
+# ── Admin-Approved Action Proposals (Human-in-the-Loop) ───────
+
+def create_proposal(action_type: str, title: str, reason: str, payload: dict, preview: dict) -> dict:
+    now = _utc_iso()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO ai_proposals (action_type, title, reason, payload_json, preview_json, status, result_json, created_at)
+            VALUES (%s, %s, %s, %s, %s, 'pending', '{}', %s)
+            RETURNING *
+            """,
+            (
+                str(action_type)[:40],
+                str(title)[:120],
+                str(reason or "")[:400],
+                json.dumps(payload),
+                json.dumps(preview),
+                now,
+            ),
+        )
+        row = _inflate_proposal(cur.fetchone())
+        conn.commit()
+        return row
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def _inflate_proposal(row) -> dict:
+    d = dict(row)
+    for src, dst in (("payload_json", "payload"), ("preview_json", "preview"), ("result_json", "result")):
+        try:
+            d[dst] = json.loads(d.pop(src, "{}") or "{}")
+        except Exception:
+            d[dst] = {}
+    return d
+
+
+def list_proposals(status: Optional[str] = None, limit: int = 30) -> List[dict]:
+    safe_limit = max(1, min(int(limit or 30), 100))
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if status:
+            cur.execute(
+                "SELECT * FROM ai_proposals WHERE status = %s ORDER BY id DESC LIMIT %s",
+                (status.strip().lower(), safe_limit),
+            )
+        else:
+            cur.execute("SELECT * FROM ai_proposals ORDER BY id DESC LIMIT %s", (safe_limit,))
+        return [_inflate_proposal(r) for r in cur.fetchall()]
+    except Exception:
+        return []
+    finally:
+        release_connection(conn)
+
+
+def get_proposal(proposal_id: int) -> Optional[dict]:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM ai_proposals WHERE id = %s", (int(proposal_id),))
+        row = cur.fetchone()
+        return _inflate_proposal(row) if row else None
+    except Exception:
+        return None
+    finally:
+        release_connection(conn)
+
+
+def resolve_proposal(proposal_id: int, new_status: str, result: Optional[dict] = None) -> Optional[dict]:
+    """Atomically transition a pending proposal to executed/rejected/failed (idempotent guard)."""
+    now = _utc_iso()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            UPDATE ai_proposals
+            SET status = %s, result_json = %s, decided_at = %s
+            WHERE id = %s AND status = 'pending'
+            RETURNING *
+            """,
+            (new_status[:20], json.dumps(result or {}), now, int(proposal_id)),
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return _inflate_proposal(row) if row else None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+# ── Growth Experiments Tracker ────────────────────────────────
+
+def create_growth_experiment(
+    title: str,
+    hypothesis: str,
+    metric_name: str,
+    baseline_value: str = "",
+    target_value: str = "",
+    source_citation: str = "",
+) -> dict:
+    now = _utc_iso()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO ai_growth_experiments
+                (title, hypothesis, metric_name, baseline_value, target_value, source_citation, status, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, 'planned', %s)
+            RETURNING *
+            """,
+            (
+                str(title)[:120],
+                str(hypothesis)[:500],
+                str(metric_name)[:80],
+                str(baseline_value or "")[:80],
+                str(target_value or "")[:80],
+                str(source_citation or "")[:300],
+                now,
+            ),
+        )
+        row = dict(cur.fetchone())
+        conn.commit()
+        return row
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def list_growth_experiments(limit: int = 30) -> List[dict]:
+    safe_limit = max(1, min(int(limit or 30), 100))
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM ai_growth_experiments ORDER BY id DESC LIMIT %s", (safe_limit,))
+        return [dict(r) for r in cur.fetchall()]
+    except Exception:
+        return []
+    finally:
+        release_connection(conn)
+
+
+def get_high_attempt_verifications(min_attempts: int = 3, limit: int = 20) -> List[dict]:
+    """Detect possible OTP brute-force bursts from verification_codes."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, purpose, target, attempts, created_at, consumed_at
+            FROM verification_codes
+            WHERE attempts >= %s
+            ORDER BY id DESC
+            LIMIT %s
+            """,
+            (int(min_attempts), max(1, min(int(limit or 20), 50))),
+        )
+        out = []
+        for r in cur.fetchall():
+            d = dict(r)
+            t = str(d.get("target") or "")
+            d["target"] = f"***{t[-4:]}" if len(t) > 4 else t
+            out.append(d)
+        return out
+    except Exception:
+        return []
+    finally:
+        release_connection(conn)

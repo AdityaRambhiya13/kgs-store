@@ -433,6 +433,33 @@ def init_db():
                 created_at TEXT NOT NULL
             );
 
+            -- AI Admin-Approved Action Proposals (Human-in-the-Loop)
+            CREATE TABLE IF NOT EXISTS ai_proposals (
+                id SERIAL PRIMARY KEY,
+                action_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                preview_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                result_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                decided_at TEXT
+            );
+
+            -- AI Growth Experiments Tracker (Before/After Metrics + Paper Citations)
+            CREATE TABLE IF NOT EXISTS ai_growth_experiments (
+                id SERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                hypothesis TEXT NOT NULL,
+                metric_name TEXT NOT NULL,
+                baseline_value TEXT NOT NULL DEFAULT '',
+                target_value TEXT NOT NULL DEFAULT '',
+                source_citation TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'planned',
+                created_at TEXT NOT NULL
+            );
+
             -- Performance indexes (Wave 4 / P1)
             CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders (phone);
             CREATE INDEX IF NOT EXISTS idx_orders_phone_id ON orders (phone, id DESC);
@@ -448,6 +475,7 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_jarvis_logs_status ON jarvis_action_logs (status, id DESC);
             CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (id DESC);
             CREATE INDEX IF NOT EXISTS idx_ai_messages_conv ON ai_messages (conversation_id, id);
+            CREATE INDEX IF NOT EXISTS idx_ai_proposals_status ON ai_proposals (status, id DESC);
         """
         cursor.execute(setup_sql)
 
