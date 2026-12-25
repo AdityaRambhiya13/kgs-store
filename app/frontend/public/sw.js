@@ -1,6 +1,6 @@
-// Service Worker v41 — Bounded caching for Ketan Stores PWA
+// Service Worker v42 — Bounded caching for Ketan Stores PWA
 // Strategy: Cache-first for fonts/images (max 150 entries), Network-first for API & JS/CSS, Shell cached on install
-const CACHE_VERSION = 'v41'
+const CACHE_VERSION = 'v42'
 const SHELL_CACHE = `ketan-shell-${CACHE_VERSION}`
 const ASSET_CACHE = `ketan-assets-${CACHE_VERSION}`
 const MAX_ASSET_ENTRIES = 150
