@@ -20,7 +20,7 @@ const STARTER_PROMPTS = [
     "Out of stock items",
 ]
 
-export default function AiAnalystPanel({ adminToken }) {
+export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
     const [status, setStatus] = useState(null)
     const [subView, setSubView] = useState('chat') // 'chat' | 'proposals' | 'security' | 'chats' | 'rules'
     const [convId, setConvId] = useState(null)
@@ -32,7 +32,56 @@ export default function AiAnalystPanel({ adminToken }) {
     const [ruleInput, setRuleInput] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
+    const [listening, setListening] = useState(false)
+    const recognitionRef = useRef(null)
     const endRef = useRef(null)
+
+    useEffect(() => () => {
+        try {
+            recognitionRef.current?.stop()
+        } catch {
+            // ignore unmount stop errors
+        }
+    }, [])
+
+    const stopVoice = () => {
+        try {
+            recognitionRef.current?.stop()
+        } catch {
+            // ignore
+        }
+        setListening(false)
+    }
+
+    const startVoice = () => {
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
+        if (!SpeechRec) {
+            setError('Voice input is not supported in this browser.')
+            return
+        }
+        setError('')
+        try {
+            const rec = new SpeechRec()
+            rec.lang = lang || 'en-IN'
+            rec.interimResults = true
+            rec.maxAlternatives = 1
+            rec.onstart = () => setListening(true)
+            rec.onend = () => setListening(false)
+            rec.onerror = () => setListening(false)
+            rec.onresult = (event) => {
+                let transcript = ''
+                for (let i = 0; i < event.results.length; i += 1) {
+                    transcript += event.results[i][0].transcript
+                }
+                setInput(transcript.trim())
+            }
+            recognitionRef.current = rec
+            rec.start()
+        } catch {
+            setListening(false)
+            setError('Could not start microphone. Please allow mic access.')
+        }
+    }
 
     const loadStatus = useCallback(async () => {
         try {
@@ -375,13 +424,23 @@ export default function AiAnalystPanel({ adminToken }) {
                     className="jarvis-composer"
                     onSubmit={(e) => {
                         e.preventDefault()
+                        stopVoice()
                         handleSend(input)
                     }}
                 >
+                    <button
+                        type="button"
+                        className={`jarvis-mic-btn ${listening ? 'active' : ''}`}
+                        onClick={() => (listening ? stopVoice() : startVoice())}
+                        title={listening ? 'Stop listening' : `Speak (${lang === 'hi-IN' ? 'Hindi' : 'English / Hinglish'})`}
+                        aria-label={listening ? 'Stop voice input' : 'Start voice input'}
+                    >
+                        {listening ? '⏹' : '🎙'}
+                    </button>
                     <input
                         type="text"
                         className="jarvis-input"
-                        placeholder="Ask about orders, sales, customers, logs…"
+                        placeholder={listening ? 'Listening…' : 'Ask about orders, sales, customers, logs…'}
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
                         disabled={busy}

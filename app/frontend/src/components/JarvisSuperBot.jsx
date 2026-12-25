@@ -719,7 +719,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                         </div>
 
                         {view === 'analyst' ? (
-                            <AiAnalystPanel adminToken={adminToken} />
+                            <AiAnalystPanel adminToken={adminToken} lang={lang} />
                         ) : (
                         <>
                         {/* Mode toggles */}
