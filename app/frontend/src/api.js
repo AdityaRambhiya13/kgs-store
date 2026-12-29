@@ -3,17 +3,17 @@
 // Uses VITE_API_URL for production (Vercel), or fallback to local Vite proxy ('')
 const BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
 
-async function request(method, path, body = null, signal = null, token = null) {
+async function request(method, path, body = null, signal = null, token = null, timeoutMs = 20000) {
     const defaultToken = localStorage.getItem('kgsToken')
     const activeToken = token || defaultToken
     
-    // Create a timeout controller (20s for fast feedback) and link any caller signal
+    // Create a timeout controller (default 20s; longer for multi-step AI queries) and link any caller signal
     const controller = new AbortController()
     let timedOut = false
     const timeoutId = setTimeout(() => {
         timedOut = true
         controller.abort()
-    }, 20000)
+    }, timeoutMs)
     if (signal) {
         if (signal.aborted) controller.abort()
         else signal.addEventListener('abort', () => controller.abort(), { once: true })
@@ -66,7 +66,7 @@ async function request(method, path, body = null, signal = null, token = null) {
     } catch (err) {
         clearTimeout(timeoutId)
         if (err.name === 'AbortError') {
-            if (timedOut) throw new Error('Request timed out (20s). Please retry.')
+            if (timedOut) throw new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s). Please retry.`)
             throw err
         }
         throw err
@@ -304,7 +304,7 @@ export const getAiStatus = (adminToken) =>
     request('GET', `/api/admin/ai/status?t=${Date.now()}`, null, null, adminToken)
 
 export const sendAiChat = (payload, adminToken) =>
-    request('POST', '/api/admin/ai/chat', payload, null, adminToken)
+    request('POST', '/api/admin/ai/chat', payload, null, adminToken, 90000)
 
 export const getAiConversations = (adminToken, limit = 20) =>
     request('GET', `/api/admin/ai/conversations?limit=${limit}&t=${Date.now()}`, null, null, adminToken)

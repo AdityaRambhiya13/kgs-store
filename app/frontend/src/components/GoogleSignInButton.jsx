@@ -27,8 +27,15 @@ function loadGoogleScript() {
 
 export default function GoogleSignInButton({ onSuccess, onError, text = 'continue_with' }) {
   const containerRef = useRef(null)
+  const onSuccessRef = useRef(onSuccess)
+  const onErrorRef = useRef(onError)
   const [busy, setBusy] = useState(false)
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || ''
+
+  useEffect(() => {
+    onSuccessRef.current = onSuccess
+    onErrorRef.current = onError
+  }, [onSuccess, onError])
 
   useEffect(() => {
     if (!clientId) return
@@ -43,9 +50,9 @@ export default function GoogleSignInButton({ onSuccess, onError, text = 'continu
             setBusy(true)
             try {
               const res = await googleLogin(response.credential)
-              onSuccess?.(res)
+              onSuccessRef.current?.(res)
             } catch (err) {
-              onError?.(err?.message || 'Google sign-in failed. Please try again.')
+              onErrorRef.current?.(err?.message || 'Google sign-in failed. Please try again.')
             } finally {
               setBusy(false)
             }
@@ -61,12 +68,12 @@ export default function GoogleSignInButton({ onSuccess, onError, text = 'continu
         })
       })
       .catch(() => {
-        if (active) onError?.('Could not load Google Sign-In. Check your connection.')
+        if (active) onErrorRef.current?.('Could not load Google Sign-In. Check your connection.')
       })
     return () => {
       active = false
     }
-  }, [clientId, onError, onSuccess, text])
+  }, [clientId, text])
 
   if (!clientId) return null
 

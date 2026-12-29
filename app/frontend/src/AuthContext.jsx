@@ -8,14 +8,14 @@ export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(() => {
-        const phone = localStorage.getItem('kgsPhone');
+        const phone = localStorage.getItem('kgsPhone') || '';
         const token = localStorage.getItem('kgsToken');
         const name = localStorage.getItem('kgsName');
         let address = localStorage.getItem('kgsAddress');
         if (address) {
             try { address = JSON.parse(address); } catch { address = null; }
         }
-        return phone && token ? { phone, token, name, address } : null;
+        return token ? { phone, token, name, address } : null;
     });
     const loading = false;
 
@@ -51,10 +51,9 @@ export const AuthProvider = ({ children }) => {
     };
 
     useEffect(() => {
-        const phone = localStorage.getItem('kgsPhone');
         const token = localStorage.getItem('kgsToken');
 
-        if (phone && token) {
+        if (token) {
             // Always refresh profile from server to ensure data is fresh
             getProfile()
             .then(data => {
@@ -130,6 +129,15 @@ export const AuthProvider = ({ children }) => {
         });
     };
 
+    const markPhoneVerified = (verifiedPhone) => {
+        if (verifiedPhone) localStorage.setItem('kgsPhone', verifiedPhone);
+        setUser(prev => prev ? {
+            ...prev,
+            phone: verifiedPhone || prev.phone,
+            phone_verified: true,
+        } : prev);
+    };
+
     const loginFunc = async (identifier, pin) => {
         const res = await login(identifier, pin);
         completeAuth(res);
@@ -137,7 +145,7 @@ export const AuthProvider = ({ children }) => {
     };
 
     return (
-        <AuthContext.Provider value={{ user, loading, login: loginFunc, logout, updateName, updateAddress, completeAuth }}>
+        <AuthContext.Provider value={{ user, loading, login: loginFunc, logout, updateName, updateAddress, completeAuth, markPhoneVerified }}>
             {!loading && children}
         </AuthContext.Provider>
     );

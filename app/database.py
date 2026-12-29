@@ -6,9 +6,15 @@ import time
 import html
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from dotenv import load_dotenv
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _ist_now() -> datetime:
+    return datetime.now(IST)
 
 env_path = os.path.join(os.path.dirname(__file__), ".env")
 load_dotenv(env_path)
@@ -748,7 +754,7 @@ def get_customer(phone: str):
     try:
         cursor = conn.cursor()
         digits = "".join(filter(str.isdigit, phone))
-        if len(digits) >= 10:
+        if not str(phone).startswith("email_") and len(digits) >= 10:
             last10 = digits[-10:]
             cursor.execute(
                 "SELECT * FROM customers WHERE phone = %s OR phone = %s OR phone = %s OR phone LIKE %s",
@@ -830,11 +836,18 @@ def update_customer_cancels(phone: str, cancel_timestamps_json: str):
         release_connection(conn)
 
 def get_all_customers():
-    """Fetch all signed-up customers."""
+    """Fetch all signed-up customers (including verification and WhatsApp opt-in flags)."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT phone, name, address, created_at FROM customers ORDER BY created_at DESC")
+        cursor.execute(
+            """
+            SELECT phone, name, email, address, created_at,
+                   email_verified, phone_verified, whatsapp_opt_in, auth_provider
+            FROM customers
+            ORDER BY created_at DESC
+            """
+        )
         rows = cursor.fetchall()
         return [dict(row) for row in rows]
     finally:
@@ -889,7 +902,7 @@ def create_order(phone: str, items: list, total: float, delivery_type: str = "pi
         token_num = cursor.fetchone()['value']
         token = str(token_num)
 
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = _ist_now().strftime("%Y-%m-%d %H:%M:%S")
         items_json = json.dumps(items)
 
         payment_status = "pending" if payment_method == "upi" else "cod"
@@ -1125,7 +1138,7 @@ def mark_delivered(token: str, expected_status: "Optional[str]" = None) -> bool:
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        delivered_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        delivered_at = _ist_now().strftime("%Y-%m-%d %H:%M:%S")
         if expected_status is not None:
             cursor.execute(
                 "UPDATE orders SET status = 'Delivered', delivered_at = %s WHERE token = %s AND status = %s",
@@ -1848,7 +1861,7 @@ def update_store_status(is_shutdown: bool, title: Optional[str] = None, message:
 
 # ── Jarvis SuperBot Batch Operations & Audit Log ─────────────
 
-_ALLOWED_JARVIS_FIELDS = {"price", "mrp", "in_stock", "is_visible", "is_newly_launched", "name", "unit", "category"}
+_ALLOWED_JARVIS_FIELDS = {"price", "mrp", "in_stock", "is_visible", "is_newly_launched", "name", "unit", "category", "stock_qty"}
 
 
 def apply_jarvis_batch(command_text: str, language: str, action_type: str, summary: str, changes: list) -> Optional[dict]:

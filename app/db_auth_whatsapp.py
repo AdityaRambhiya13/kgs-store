@@ -309,9 +309,11 @@ def claim_webhook_message_id(message_id: str) -> bool:
         claimed = cur.rowcount > 0
         conn.commit()
         return claimed
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.getLogger("kgs.whatsapp").warning(f"Webhook dedup claim failed for {message_id[:40]}: {exc}")
         conn.rollback()
-        return True
+        return False
     finally:
         release_connection(conn)
 

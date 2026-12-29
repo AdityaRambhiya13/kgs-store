@@ -1,5 +1,6 @@
 """WhatsApp webhook router (Meta Cloud API + MBG Card BSP) & admin WhatsApp controls."""
 import asyncio
+import hmac
 import os
 import re
 from typing import Optional
@@ -60,7 +61,10 @@ def _handle_incoming_message(sender: str, text: str) -> None:
             send_text(sender, f"Please enter the same WhatsApp number ({sender}) on the website and try again.", "verify_mismatch")
             return
         try:
-            bind_verified_phone(rec["account_key"], sender)
+            updated = bind_verified_phone(rec["account_key"], sender)
+            if not updated:
+                send_text(sender, "Could not find your account to verify. Please log in again and retry.", "verify_failed")
+                return
             consume_verification_code(rec["id"])
             send_text(sender, "Phone verified successfully! Return to Ketan General Stores to complete your order.", "verify_ok")
         except ValueError as err:
@@ -68,15 +72,16 @@ def _handle_incoming_message(sender: str, text: str) -> None:
         return
 
     # 3. Quick order status lookup
+    site_url = os.getenv("PUBLIC_SITE_URL", "https://ketanstores.in").rstrip("/")
     if upper in ("ORDER", "STATUS", "TRACK", "MY ORDER"):
         orders = get_orders_by_phone(sender)
         if not orders:
-            send_text(sender, "No orders found for this WhatsApp number yet. Browse fresh groceries at https://ketanstores.in", "status_empty")
+            send_text(sender, f"No orders found for this WhatsApp number yet. Browse fresh groceries at {site_url}", "status_empty")
             return
         o = orders[0]
         send_text(
             sender,
-            f"Latest Order #{o['token']}\nStatus: {o['status']}\nTotal: Rs.{float(o['total']):.0f}\nTrack: https://ketanstores.in/status/{o['token']}",
+            f"Latest Order #{o['token']}\nStatus: {o['status']}\nTotal: Rs.{float(o['total']):.0f}\nTrack: {site_url}/status/{o['token']}",
             "status_reply",
         )
         return
@@ -88,7 +93,7 @@ def _handle_incoming_message(sender: str, text: str) -> None:
             "Namaste! Welcome to Ketan General Stores (Dombivli).\n"
             "- Paste your grocery list (e.g. '2kg atta, 1L oil') for instant prices\n"
             "- Send ORDER to track your latest order\n"
-            "- Shop online: https://ketanstores.in\n"
+            f"- Shop online: {site_url}\n"
             "- Reply STOP to unsubscribe from offers",
             "help_reply",
         )
@@ -98,30 +103,29 @@ def _handle_incoming_message(sender: str, text: str) -> None:
     if len(text) >= 4:
         products = [p for p in get_all_products() if p.get("is_visible", True)]
         res = match_grocery_list(text[:1500], products)
-        matched = res.get("matched") or []
-        unmatched = res.get("unmatched") or []
+        matched = [m for m in res if isinstance(m, dict) and m.get("status") == "matched"]
+        unmatched = [m for m in res if isinstance(m, dict) and m.get("status") != "matched"]
         if matched:
             lines = ["Ketan Stores — Estimated List Total:"]
             est_total = 0.0
             for m in matched[:12]:
-                cand = (m.get("candidates") or [{}])[0]
+                cand = m.get("best_match") or (m.get("candidates") or [{}])[0]
                 qty = max(1, int(m.get("quantity") or 1))
                 price = float(cand.get("price") or 0)
                 est_total += price * qty
-                lines.append(f"- {qty}x {cand.get('name', m.get('raw', 'Item'))} = Rs.{price * qty:.0f}")
+                lines.append(f"- {qty}x {cand.get('name', m.get('raw_line', 'Item'))} = Rs.{price * qty:.0f}")
             if len(matched) > 12:
                 lines.append(f"...+{len(matched) - 12} more items")
             lines.append(f"Est. Total: Rs.{est_total:.0f}")
             if unmatched:
-                lines.append(f"Need help finding: {', '.join(str(u.get('raw', u))[:24] for u in unmatched[:4])}")
-            site_url = os.getenv("PUBLIC_SITE_URL", "https://ketanstores.in").rstrip("/")
+                lines.append(f"Need help finding: {', '.join(str(u.get('raw_line', u))[:24] for u in unmatched[:4])}")
             lines.append(f"Order fast: {site_url}/lists")
             send_text(sender, "\n".join(lines), "list_match_reply")
             return
 
     send_text(
         sender,
-        "Thank you for messaging Ketan General Stores! Our team will reply shortly, or order directly at https://ketanstores.in",
+        f"Thank you for messaging Ketan General Stores! Our team will reply shortly, or order directly at {site_url}",
         "fallback_reply",
     )
 
@@ -136,7 +140,7 @@ def build_whatsapp_router(get_current_admin) -> APIRouter:
         hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
     ):
         cfg = get_whatsapp_config()
-        if hub_mode == "subscribe" and cfg["verify_token"] and hub_verify_token == cfg["verify_token"]:
+        if hub_mode == "subscribe" and cfg["verify_token"] and hub_verify_token and hmac.compare_digest(hub_verify_token, cfg["verify_token"]):
             return PlainTextResponse(content=str(hub_challenge or ""), status_code=200)
         raise HTTPException(status_code=403, detail="Webhook verification failed")
 

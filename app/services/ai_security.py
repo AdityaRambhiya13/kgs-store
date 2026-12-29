@@ -44,7 +44,7 @@ def run_security_audit() -> dict:
             "Use a strong 16+ char random ADMIN_PASSWORD in Railway.",
         ))
 
-    cors_raw = os.getenv("CORS_ORIGINS", os.getenv("ALLOWED_ORIGINS", ""))
+    cors_raw = os.getenv("ALLOWED_ORIGINS") or os.getenv("CORS_ORIGINS") or ""
     if "*" in cors_raw:
         findings.append(_finding(
             "HIGH", "config", "Wildcard CORS origin detected",

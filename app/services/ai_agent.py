@@ -162,7 +162,7 @@ def _tool_search_orders(
             continue
         if not token_f:
             dt = _parse_ts_ist(o.get("timestamp"))
-            if dt and dt < cutoff:
+            if dt is None or dt < cutoff:
                 continue
         matched.append(_slim_order(o))
 
@@ -459,7 +459,7 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "propose_order_status_change",
-        "description": "Propose updating an order's status (Processing, Ready for Pickup, Delivered, Cancelled). Queues for Admin approval first.",
+        "description": "Propose updating an order's status following valid transitions (Processing → Ready for Pickup/Cancelled; Ready for Pickup → Delivered/Cancelled). Queues for Admin approval first. Note: unpaid UPI orders cannot be marked Ready/Delivered, and delivery orders must be marked Delivered via OTP in the Orders tab.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -578,7 +578,7 @@ def _call_gemini(cfg: dict, contents: list, system_prompt: str) -> dict:
     }
     resp = requests.post(
         url,
-        params={"key": cfg["api_key"]},
+        headers={"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"},
         json=payload,
         timeout=25,
     )
@@ -638,14 +638,9 @@ def run_ai_analyst_turn(message: str, conversation_id: Optional[int] = None) -> 
         is_new_conv = True
     conv_id = int(conv["id"])
 
-    # Load prior history BEFORE appending current user message
+    # Load prior history BEFORE running model turn; persist user message only once model responds cleanly
     prior_msgs = get_conversation_messages(conv_id, limit=MAX_HISTORY_TURNS)
-    append_ai_message(
-        conv_id,
-        "user",
-        clean_msg,
-        update_title=(clean_msg[:48] + ("…" if len(clean_msg) > 48 else "")) if is_new_conv else None,
-    )
+    new_title = (clean_msg[:48] + ("…" if len(clean_msg) > 48 else "")) if is_new_conv else None
 
     rules = list_store_rules(limit=50)
     system_prompt = _build_system_prompt(rules)
@@ -663,7 +658,11 @@ def run_ai_analyst_turn(message: str, conversation_id: Optional[int] = None) -> 
         resp_json = _call_gemini(cfg, contents, system_prompt)
         parts, fcalls = _extract_parts(resp_json)
         if not fcalls:
-            final_text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")).strip()
+            final_text = "\n".join(
+                p.get("text", "")
+                for p in parts
+                if isinstance(p, dict) and p.get("text") and not p.get("thought")
+            ).strip()
             break
 
         # Append the model's exact parts (preserving thought/functionCall structure)
@@ -690,6 +689,7 @@ def run_ai_analyst_turn(message: str, conversation_id: Optional[int] = None) -> 
     if not final_text:
         final_text = "I gathered the store records but hit the step limit before summarizing. Please narrow your question slightly."
 
+    append_ai_message(conv_id, "user", clean_msg, update_title=new_title)
     saved_msg = append_ai_message(conv_id, "assistant", final_text, tool_trace=tool_trace)
     return {
         "status": "ok",

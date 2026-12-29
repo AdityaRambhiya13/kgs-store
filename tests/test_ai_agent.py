@@ -101,3 +101,55 @@ def test_search_products_filters(monkeypatch):
     oos = ai_agent._tool_search_products(out_of_stock_only=True)
     assert oos["matched_count"] == 1
     assert oos["products"][0]["name"] == "Amul Butter"
+
+
+def test_ai_skips_gemini_thought_parts_and_uses_header_key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-key")
+    monkeypatch.setattr(ai_agent, "get_conversation", lambda cid: {"id": 9, "title": "Test"})
+    monkeypatch.setattr(ai_agent, "get_conversation_messages", lambda cid, limit=16: [])
+    monkeypatch.setattr(ai_agent, "list_store_rules", lambda limit=50: [])
+    saved = []
+    monkeypatch.setattr(
+        ai_agent,
+        "append_ai_message",
+        lambda conv_id, role, content, tool_trace=None, update_title=None: saved.append((role, content)) or {"id": len(saved), "role": role, "content": content},
+    )
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+        def json(self):
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "Internal hidden chain of thought", "thought": True},
+                            {"text": "Visible final answer."},
+                        ]
+                    }
+                }]
+            }
+
+    captured = {}
+    def fake_post(url, headers=None, json=None, timeout=None, params=None):
+        captured["headers"] = headers or {}
+        captured["params"] = params
+        return FakeResp()
+
+    monkeypatch.setattr(ai_agent.requests, "post", fake_post)
+    res = ai_agent.run_ai_analyst_turn("Hi", conversation_id=9)
+    assert "Internal hidden chain" not in res["reply"]
+    assert res["reply"] == "Visible final answer."
+    assert captured["headers"].get("x-goog-api-key") == "secret-gemini-key"
+    assert captured["params"] is None
+
+
+def test_trace_truncation_keeps_valid_json():
+    import json
+    from db_ai_agent import _safe_trace_json
+    huge = [{"tool": "search_orders", "args": {"q": "x" * 500}, "ok": True} for _ in range(50)]
+    encoded = _safe_trace_json(huge, max_bytes=16000)
+    assert len(encoded) <= 16000
+    parsed = json.loads(encoded)
+    assert isinstance(parsed, list)
+    assert len(parsed) > 0

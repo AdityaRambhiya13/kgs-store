@@ -104,6 +104,16 @@ def get_conversation_messages(conv_id: int, limit: int = 40) -> List[dict]:
         release_connection(conn)
 
 
+def _safe_trace_json(tool_trace: Optional[list], max_bytes: int = 16000) -> str:
+    """Serialize tool_trace without ever slicing JSON mid-string."""
+    items = list(tool_trace or [])
+    encoded = json.dumps(items)
+    while len(encoded) > max_bytes and items:
+        items.pop()
+        encoded = json.dumps(items)
+    return encoded if len(encoded) <= max_bytes else "[]"
+
+
 def append_ai_message(
     conv_id: int,
     role: str,
@@ -112,7 +122,7 @@ def append_ai_message(
     update_title: Optional[str] = None,
 ) -> dict:
     now = _utc_iso()
-    trace_str = json.dumps(tool_trace or [])[:16000]
+    trace_str = _safe_trace_json(tool_trace)
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -309,8 +319,37 @@ def get_proposal(proposal_id: int) -> Optional[dict]:
         release_connection(conn)
 
 
-def resolve_proposal(proposal_id: int, new_status: str, result: Optional[dict] = None) -> Optional[dict]:
-    """Atomically transition a pending proposal to executed/rejected/failed (idempotent guard)."""
+def claim_proposal(proposal_id: int) -> Optional[dict]:
+    """Atomically transition a pending proposal to 'executing' so concurrent approves cannot double-run."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            UPDATE ai_proposals
+            SET status = 'executing'
+            WHERE id = %s AND status = 'pending'
+            RETURNING *
+            """,
+            (int(proposal_id),),
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return _inflate_proposal(row) if row else None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def resolve_proposal(
+    proposal_id: int,
+    new_status: str,
+    result: Optional[dict] = None,
+    allowed_statuses: tuple = ("pending", "executing"),
+) -> Optional[dict]:
+    """Atomically transition a proposal to executed/rejected/failed (idempotent guard)."""
     now = _utc_iso()
     conn = get_connection()
     try:
@@ -319,10 +358,10 @@ def resolve_proposal(proposal_id: int, new_status: str, result: Optional[dict] =
             """
             UPDATE ai_proposals
             SET status = %s, result_json = %s, decided_at = %s
-            WHERE id = %s AND status = 'pending'
+            WHERE id = %s AND status = ANY(%s)
             RETURNING *
             """,
-            (new_status[:20], json.dumps(result or {}), now, int(proposal_id)),
+            (new_status[:20], json.dumps(result or {}), now, int(proposal_id), list(allowed_statuses)),
         )
         row = cur.fetchone()
         conn.commit()

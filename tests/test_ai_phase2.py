@@ -37,6 +37,7 @@ def test_propose_product_updates_validates_and_queues(monkeypatch):
 
 
 def test_approve_proposal_prevents_double_execute(monkeypatch):
+    monkeypatch.setattr(ai_actions, "claim_proposal", lambda pid: None)
     monkeypatch.setattr(ai_actions, "get_proposal", lambda pid: {"id": pid, "status": "executed", "action_type": "product_update_batch"})
     res = ai_actions.approve_and_execute_proposal(5)
     assert res["ok"] is False
@@ -46,10 +47,10 @@ def test_approve_proposal_prevents_double_execute(monkeypatch):
 def test_approve_product_proposal_uses_jarvis_batch(monkeypatch):
     monkeypatch.setattr(
         ai_actions,
-        "get_proposal",
+        "claim_proposal",
         lambda pid: {
             "id": pid,
-            "status": "pending",
+            "status": "executing",
             "action_type": "product_update_batch",
             "title": "Update 1 product",
             "reason": "Margin fix",
@@ -57,7 +58,7 @@ def test_approve_product_proposal_uses_jarvis_batch(monkeypatch):
         },
     )
     monkeypatch.setattr(ai_actions, "apply_jarvis_batch", lambda **kw: {"id": 42})
-    monkeypatch.setattr(ai_actions, "resolve_proposal", lambda pid, st, res=None: {"id": pid, "status": st, "result": res})
+    monkeypatch.setattr(ai_actions, "resolve_proposal", lambda pid, st, res=None, allowed_statuses=("pending", "executing"): {"id": pid, "status": st, "result": res})
     monkeypatch.setattr(ai_actions, "log_admin_audit", lambda *a, **kw: None)
 
     out = ai_actions.approve_and_execute_proposal(12)
@@ -65,10 +66,57 @@ def test_approve_product_proposal_uses_jarvis_batch(monkeypatch):
     assert out["result"]["jarvis_log_id"] == 42
 
 
+def test_order_proposal_enforces_transitions_upi_and_otp(monkeypatch):
+    # Cannot revert Delivered -> Processing
+    monkeypatch.setattr(ai_actions, "get_order_by_token", lambda tok: {"token": tok, "status": "Delivered", "payment_method": "cod", "payment_status": "cod", "delivery_type": "pickup"})
+    res = ai_actions.propose_order_status_change("101", "Processing")
+    assert "error" in res
+
+    # Cannot mark unpaid UPI order Ready for Pickup
+    monkeypatch.setattr(ai_actions, "get_order_by_token", lambda tok: {"token": tok, "status": "Processing", "payment_method": "upi", "payment_status": "pending", "delivery_type": "pickup"})
+    res = ai_actions.propose_order_status_change("102", "Ready for Pickup")
+    assert "error" in res
+
+    # Cannot bypass Delivery OTP via AI proposal
+    monkeypatch.setattr(ai_actions, "get_order_by_token", lambda tok: {"token": tok, "status": "Ready for Pickup", "payment_method": "cod", "payment_status": "cod", "delivery_type": "delivery"})
+    res = ai_actions.propose_order_status_change("103", "Delivered")
+    assert "error" in res
+
+
+def test_whatsapp_nudge_rechecks_opt_in_at_approval(monkeypatch):
+    sent = {"called": False}
+    monkeypatch.setattr(
+        ai_actions,
+        "claim_proposal",
+        lambda pid: {
+            "id": pid,
+            "status": "executing",
+            "action_type": "whatsapp_nudge",
+            "title": "WhatsApp nudge",
+            "reason": "Reorder",
+            "payload": {"phone": "9820471935", "message": "Hi!"},
+        },
+    )
+    monkeypatch.setattr(ai_actions, "get_customer", lambda phone: {"phone": phone, "whatsapp_opt_in": False})
+    monkeypatch.setattr(ai_actions, "send_text", lambda *a, **kw: sent.update({"called": True}))
+    monkeypatch.setattr(ai_actions, "resolve_proposal", lambda pid, st, res=None, allowed_statuses=("pending", "executing"): {"id": pid, "status": st, "result": res})
+
+    res = ai_actions.approve_and_execute_proposal(22)
+    assert res["ok"] is False
+    assert sent["called"] is False
+    assert "opted out" in res["error"]
+
+
+def test_stock_qty_allowed_in_jarvis_fields():
+    import database
+    assert "stock_qty" in database._ALLOWED_JARVIS_FIELDS
+
+
 def test_security_audit_flags_anomalies_without_leaking_secrets(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "short-secret-value-xyz")
     monkeypatch.setenv("ADMIN_PASSWORD", "weak123")
-    monkeypatch.setenv("CORS_ORIGINS", "*")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "*")
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
     monkeypatch.setattr(
         ai_security,
         "get_whatsapp_config",
@@ -130,6 +178,13 @@ def test_arxiv_atom_parser():
 
 
 def test_growth_diagnostics_metrics(monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    recent_ts = (datetime.now(ist) - timedelta(days=1)).isoformat()
+    old_ts = (datetime.now(ist) - timedelta(days=90)).isoformat()
+
     monkeypatch.setattr(
         ai_research,
         "get_analytics_summary",
@@ -139,7 +194,8 @@ def test_growth_diagnostics_metrics(monkeypatch):
         ai_research,
         "get_all_orders",
         lambda: [
-            {"status": "Delivered", "timestamp": "2026-12-25T18:30:00+05:30", "items": [{"product_id": 1, "quantity": 2}]},
+            {"status": "Delivered", "timestamp": recent_ts, "items_json": json.dumps([{"product_id": 1, "quantity": 2}, {"product_id": "bad", "quantity": 1}])},
+            {"status": "Delivered", "timestamp": old_ts, "items_json": json.dumps([{"product_id": 2, "quantity": 5}])},
         ],
     )
     monkeypatch.setattr(

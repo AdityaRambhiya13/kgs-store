@@ -74,6 +74,12 @@ export function AiProposalsView({ proposals, adminToken, onRefresh }) {
                             To {p.preview.phone_masked}: &ldquo;{p.preview.message}&rdquo;
                         </div>
                     )}
+                    {p.action_type === 'order_status_update' && p.preview?.from && p.preview?.to && (
+                        <div style={{ fontSize: 10.5, color: '#94a3b8', marginBottom: 6 }}>
+                            Order #{p.preview.token}: {p.preview.from} → {p.preview.to}
+                            {p.preview.total != null ? ` (₹${Number(p.preview.total).toFixed(0)})` : ''}
+                        </div>
+                    )}
                     {p.status === 'pending' && (
                         <div style={{ display: 'flex', gap: 6 }}>
                             <button

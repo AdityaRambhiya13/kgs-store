@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from db_auth_whatsapp import (
@@ -14,6 +15,7 @@ from db_auth_whatsapp import (
     consume_verification_code,
     create_verification_code,
     get_active_verification_code,
+    get_customer_by_email_ci,
     increment_verification_attempts,
     upsert_email_customer,
 )
@@ -28,7 +30,7 @@ from services.phone_validation import (
 )
 from services.whatsapp import get_whatsapp_config, send_whatsapp_otp
 
-router = APIRouter(prefix="/api/auth", tags=["auth-v2"])
+_bearer = HTTPBearer()
 
 
 class GoogleLoginBody(BaseModel):
@@ -95,7 +97,12 @@ def _build_customer_auth_response(cust: dict, create_token_fn) -> dict:
     }
 
 
-def build_auth_v2_router(check_rate_limit, create_access_token, get_current_customer) -> APIRouter:
+def build_auth_v2_router(
+    check_rate_limit,
+    create_access_token,
+    get_current_customer,
+    decode_customer_jwt=None,
+) -> APIRouter:
     """Attach routes with main app's rate limiter, JWT issuer, and auth dependency."""
     r = APIRouter(prefix="/api/auth", tags=["auth-v2"])
 
@@ -206,6 +213,11 @@ def build_auth_v2_router(check_rate_limit, create_access_token, get_current_cust
             return {"mode": "whatsapp_otp", "sent": True, "phone": real_phone, "message": "6-digit OTP sent to your WhatsApp."}
 
         # Zero-cost incoming WhatsApp verification: user sends VERIFY-XXXXXX from their real number
+        if not wa["business_phone"]:
+            raise HTTPException(
+                status_code=503,
+                detail="WhatsApp business number is not configured yet. Please contact the store.",
+            )
         link_token = generate_verify_link_code()
         await asyncio.to_thread(
             create_verification_code,
@@ -259,16 +271,35 @@ def build_auth_v2_router(check_rate_limit, create_access_token, get_current_cust
         return _build_customer_auth_response(updated, create_access_token)
 
     @r.get("/phone/verification-status")
-    async def phone_verification_status(customer: dict = Depends(get_current_customer)):
+    async def phone_verification_status(credentials: HTTPAuthorizationCredentials = Depends(_bearer)):
+        """Check whether the customer's phone is verified (safely handles email_* -> real_phone promotion)."""
         from database import get_customer
-        acct_key = customer.get("phone")
-        cust = await asyncio.to_thread(get_customer, acct_key)
-        # If temp email_* account was promoted to real_phone by WhatsApp webhook, check by email too
-        if not cust and customer.get("email"):
-            from db_auth_whatsapp import get_customer_by_email_ci
-            cust = await asyncio.to_thread(get_customer_by_email_ci, customer["email"])
-        if not cust:
-            return {"phone_verified": False}
+
+        if decode_customer_jwt is None:
+            raise HTTPException(status_code=500, detail="Verification decoder not configured.")
+        payload = decode_customer_jwt(credentials.credentials)
+        acct_key = str(payload.get("phone") or "")
+        token_tv = int(payload.get("tv", -1))
+
+        cust = await asyncio.to_thread(get_customer, acct_key) if acct_key else None
+        if cust:
+            if int(cust.get("token_version") or 0) != token_tv:
+                raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+        elif acct_key.startswith("email_") and payload.get("email"):
+            # Temporary email_* account may have just been promoted to real_phone by the WhatsApp webhook.
+            promoted = await asyncio.to_thread(get_customer_by_email_ci, str(payload["email"]))
+            if (
+                promoted
+                and not str(promoted["phone"]).startswith("email_")
+                and bool(promoted.get("phone_verified"))
+                and bool(promoted.get("email_verified"))
+                and int(promoted.get("token_version") or 0) == token_tv
+            ):
+                return {"phone_verified": True, **_build_customer_auth_response(promoted, create_access_token)}
+            raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+        else:
+            raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+
         is_temp = str(cust["phone"]).startswith("email_")
         verified = bool(cust.get("phone_verified")) and not is_temp
         if verified and acct_key != cust["phone"]:

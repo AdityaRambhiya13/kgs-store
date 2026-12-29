@@ -153,3 +153,119 @@ def test_google_auth_fails_cleanly_when_unconfigured(monkeypatch):
     monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
     with pytest.raises(ValueError):
         verify_google_id_token("fake.token.value.long.enough")
+
+
+def test_whatsapp_incoming_grocery_list_uses_real_matcher_output(monkeypatch):
+    import routes.whatsapp_webhook as wh
+
+    sent_msgs = []
+    monkeypatch.setattr(
+        wh,
+        "get_all_products",
+        lambda: [
+            {"id": 1, "name": "Aashirvaad Atta 5kg", "base_name": "Aashirvaad Atta", "price": 260, "mrp": 280, "category": "Atta, Rice & Dal", "unit": "5kg", "is_visible": True, "in_stock": True},
+        ],
+    )
+    monkeypatch.setattr(wh, "log_whatsapp_message", lambda *a, **kw: None)
+    monkeypatch.setattr(wh, "send_text", lambda phone, msg, event_type="text": sent_msgs.append((phone, msg, event_type)) or {"ok": True})
+
+    wh._handle_incoming_message("9820471935", "2x aashirvaad atta, nonexistentunicornitem")
+    assert len(sent_msgs) == 1
+    assert sent_msgs[0][2] == "list_match_reply"
+    assert "Aashirvaad Atta 5kg" in sent_msgs[0][1]
+    assert "Rs.520" in sent_msgs[0][1]
+    assert "nonexistentunicornitem" in sent_msgs[0][1]
+
+
+def test_whatsapp_verify_fails_when_account_missing(monkeypatch):
+    import routes.whatsapp_webhook as wh
+
+    sent_msgs = []
+    consumed = {"n": 0}
+    monkeypatch.setattr(wh, "log_whatsapp_message", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        wh,
+        "get_active_verification_by_link_token",
+        lambda tok: {"id": 55, "account_key": "email_deadbeef", "target": "9820471935"},
+    )
+    monkeypatch.setattr(wh, "bind_verified_phone", lambda acct, sender: None)
+    monkeypatch.setattr(wh, "consume_verification_code", lambda cid: consumed.update({"n": consumed["n"] + 1}) or True)
+    monkeypatch.setattr(wh, "send_text", lambda phone, msg, event_type="text": sent_msgs.append((phone, msg, event_type)) or {"ok": True})
+
+    wh._handle_incoming_message("9820471935", "VERIFY-ABC234")
+    assert consumed["n"] == 0
+    assert sent_msgs[0][2] == "verify_failed"
+
+
+def test_phone_verification_status_recovers_promoted_email_account(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import database
+    import db_auth_whatsapp
+    import routes.auth_v2 as auth_v2
+
+    def fake_decode(tok):
+        return {"role": "customer", "phone": "email_abc123", "email": "user@gmail.com", "tv": 2}
+
+    monkeypatch.setattr(database, "get_customer", lambda phone: None)
+    monkeypatch.setattr(
+        db_auth_whatsapp,
+        "get_customer_by_email_ci",
+        lambda email: {
+            "phone": "9820471935",
+            "name": "Test User",
+            "email": "user@gmail.com",
+            "email_verified": True,
+            "phone_verified": True,
+            "whatsapp_opt_in": True,
+            "token_version": 2,
+        },
+    )
+    monkeypatch.setattr(auth_v2, "get_customer_by_email_ci", db_auth_whatsapp.get_customer_by_email_ci)
+
+    app = FastAPI()
+    app.include_router(
+        auth_v2.build_auth_v2_router(
+            check_rate_limit=lambda *a, **kw: None,
+            create_access_token=lambda payload, delta: f"jwt:{payload['phone']}",
+            get_current_customer=lambda: None,
+            decode_customer_jwt=fake_decode,
+        )
+    )
+    client = TestClient(app)
+    r = client.get("/api/auth/phone/verification-status", headers={"Authorization": "Bearer old-email-jwt"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["phone_verified"] is True
+    assert body["phone"] == "9820471935"
+    assert body["access_token"] == "jwt:9820471935"
+
+
+def test_get_all_customers_includes_verification_and_opt_in_columns():
+    import inspect
+    import database
+    src = inspect.getsource(database.get_all_customers)
+    for col in ("email", "email_verified", "phone_verified", "whatsapp_opt_in"):
+        assert col in src
+
+
+def test_owner_only_mode_skips_customer_alerts_and_formats_phone(monkeypatch):
+    import services.whatsapp as wa
+
+    monkeypatch.setenv("WHATSAPP_PROVIDER", "mbg")
+    monkeypatch.setenv("WHATSAPP_API_KEY", "test-key")
+    monkeypatch.setenv("ADMIN_WHATSAPP_PHONE", "9820471935")
+    monkeypatch.setenv("WHATSAPP_TPL_ADMIN_NEW_ORDER", "kgs_admin_new_order")
+    monkeypatch.delenv("WHATSAPP_CUSTOMER_ALERTS", raising=False)
+
+    # Customer alerts are OFF by default (owner-only mode)
+    cust_res = wa.notify_customer_order_event("9820471935", "205", "placed", 837.0)
+    assert cust_res["skipped"] is True
+    assert cust_res["reason"] == "customer_alerts_disabled"
+
+    # Owner template sends clean "phone - Verified" without nested parens
+    captured = {}
+    monkeypatch.setattr(wa, "send_template", lambda to, tpl, params, event_type="template", sender_name=None: captured.update({"to": to, "tpl": tpl, "params": params}) or {"ok": True})
+    wa.notify_admin_new_order("205", "Aditya", "8828460383", [{"quantity": 1, "name": "Atta"}], 837.0, "cod", "pickup", None, False)
+    assert captured["tpl"] == "kgs_admin_new_order"
+    assert captured["params"][2] == "8828460383 - Unverified"

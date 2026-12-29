@@ -33,7 +33,7 @@ const statusColor = s => s === 'Delivered' ? '#2563EB' : s === 'Ready for Pickup
 const statusEmoji = s => s === 'Delivered' ? '✅' : s === 'Ready for Pickup' ? '🟡' : s === 'Cancelled' ? '❌' : '⏳'
 
 export default function ProfilePage() {
-    const { user, logout, updateName, completeAuth } = useAuth()
+    const { user, logout, updateName, completeAuth, markPhoneVerified } = useAuth()
     const navigate = useNavigate()
 
     const [editing, setEditing] = useState(false)
@@ -274,6 +274,7 @@ export default function ProfilePage() {
                     initialPhone={user.phone || ''}
                     onVerified={(res) => {
                         if (res?.access_token) completeAuth(res)
+                        else if (res?.phone_verified) markPhoneVerified(res.phone)
                     }}
                 />
             )}

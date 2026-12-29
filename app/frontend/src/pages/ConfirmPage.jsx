@@ -55,7 +55,7 @@ function CheckmarkSVG() {
 
 export default function ConfirmPage() {
     const { cartItems, cartTotal, clearCart } = useCart()
-    const { user, updateAddress, completeAuth } = useAuth()
+    const { user, updateAddress, completeAuth, markPhoneVerified } = useAuth()
     const navigate = useNavigate()
     const location = useLocation()
     const reorderNotice = location.state?.reorderNotice || ''
@@ -286,6 +286,7 @@ export default function ConfirmPage() {
                                     initialPhone={user.phone || ''}
                                     onVerified={(res) => {
                                         if (res?.access_token) completeAuth(res)
+                                        else if (res?.phone_verified) markPhoneVerified(res.phone)
                                     }}
                                 />
                             )}

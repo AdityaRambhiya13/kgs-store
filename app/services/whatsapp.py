@@ -66,6 +66,7 @@ def get_whatsapp_config() -> dict:
         "tpl_order_cancelled": os.getenv("WHATSAPP_TPL_ORDER_CANCELLED", "").strip(),
         "tpl_payment_rejected": os.getenv("WHATSAPP_TPL_PAYMENT_REJECTED", "").strip(),
         "tpl_otp": os.getenv("WHATSAPP_TPL_OTP", "").strip(),
+        "customer_alerts_enabled": os.getenv("WHATSAPP_CUSTOMER_ALERTS", "false").strip().lower() == "true",
     }
 
 
@@ -279,7 +280,7 @@ def notify_admin_new_order(
         return send_template(
             admin_phone,
             cfg["tpl_admin_new_order"],
-            [str(token), customer_name or "Customer", f"{phone} ({verified_tag})", f"Rs.{total:.0f}", payment_method.upper(), summary],
+            [str(token), customer_name or "Customer", f"{phone} - {verified_tag}", f"Rs.{total:.0f}", payment_method.upper(), summary],
             event_type="admin_new_order",
         )
     text = (
@@ -309,6 +310,8 @@ def notify_customer_order_event(
 ) -> dict:
     """Send customer lifecycle notification using approved template or text fallback."""
     cfg = get_whatsapp_config()
+    if not cfg["customer_alerts_enabled"]:
+        return {"ok": False, "skipped": True, "reason": "customer_alerts_disabled"}
     if not cfg["enabled"] or not phone:
         return {"ok": False, "skipped": True}
     site_url = os.getenv("PUBLIC_SITE_URL", "https://ketanstores.in").rstrip("/")

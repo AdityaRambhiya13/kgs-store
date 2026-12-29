@@ -7,6 +7,8 @@ Sources (both free, public, no API key required):
 Zero-hallucination rule: Every paper returned includes its REAL verified title, authors,
 year, URL/DOI, and abstract directly from the scholarly API.
 """
+import json
+import re
 import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -157,6 +159,8 @@ def fetch_paper_details(identifier: str, source: str = "openalex") -> dict:
             items = parse_arxiv_atom(resp.text)
             return items[0] if items else {"error": f"arXiv paper {ident} not found."}
 
+        if not re.fullmatch(r"(W\d+|https?://doi\.org/\S+)", ident, re.IGNORECASE):
+            return {"error": "Invalid OpenAlex ID or DOI URL format."}
         url = f"https://api.openalex.org/works/{ident}"
         resp = requests.get(url, params={"mailto": "research@ketanstores.in"}, timeout=HTTP_TIMEOUT)
         if not resp.ok:
@@ -189,6 +193,7 @@ def get_growth_diagnostics(days: int = 30) -> dict:
     hour_counts: Counter = Counter()
     ordered_categories: Counter = Counter()
     cat_by_prod = {int(p["id"]): (p.get("category") or "Other") for p in products}
+    cutoff = datetime.now(IST) - timedelta(days=safe_days)
 
     for o in orders:
         if str(o.get("status") or "").lower() == "cancelled":
@@ -198,13 +203,40 @@ def get_growth_diagnostics(days: int = 30) -> dict:
             dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=IST)
-            hour_counts[dt.astimezone(IST).hour] += 1
+            dt_ist = dt.astimezone(IST)
+            if dt_ist < cutoff:
+                continue
+            hour_counts[dt_ist.hour] += 1
         except Exception:
-            pass
-        for item in (o.get("items") or []):
+            continue
+        raw_items = o.get("items")
+        if raw_items is None:
+            raw_items = o.get("items_json") or []
+        if isinstance(raw_items, str):
+            try:
+                items = json.loads(raw_items)
+            except Exception:
+                items = []
+        elif isinstance(raw_items, list):
+            items = raw_items
+        else:
+            items = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
             pid = item.get("product_id") or item.get("id")
-            if pid is not None and int(pid) in cat_by_prod:
-                ordered_categories[cat_by_prod[int(pid)]] += int(item.get("quantity") or 1)
+            if pid is None:
+                continue
+            try:
+                pid_int = int(pid)
+            except (TypeError, ValueError):
+                continue
+            if pid_int in cat_by_prod:
+                try:
+                    qty = max(1, int(float(item.get("quantity") or 1)))
+                except (TypeError, ValueError):
+                    qty = 1
+                ordered_categories[cat_by_prod[pid_int]] += qty
 
     all_cats = sorted({p.get("category") or "Other" for p in products if p.get("is_visible", True)})
     zero_order_cats = [c for c in all_cats if ordered_categories.get(c, 0) == 0]

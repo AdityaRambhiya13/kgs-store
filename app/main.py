@@ -309,6 +309,31 @@ def _is_legacy_sha256(hashed_pin: str) -> bool:
 
 
 
+def _parse_ts_ist_safe(raw: str) -> Optional[datetime]:
+    """Parse naive or timezone-aware ISO timestamps into IST-aware datetime."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt.replace(tzinfo=ist) if dt.tzinfo is None else dt.astimezone(ist)
+    except Exception:
+        return None
+
+
+def decode_customer_jwt(raw_token: str) -> dict:
+    """Decode and validate a customer JWT without requiring the pre-promotion row to still exist."""
+    try:
+        payload = jwt.decode(raw_token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("role") != "customer" or not payload.get("phone"):
+            raise HTTPException(status_code=401, detail="Invalid token")
+        return payload
+    except HTTPException:
+        raise
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+
 def get_current_customer(credentials: HTTPAuthorizationCredentials = Depends(security)):
 
     try:
@@ -565,11 +590,13 @@ async def place_order(order: OrderCreate, request: Request, customer_token: dict
 
         
 
-    now = datetime.now()
-
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now = datetime.now(ist)
     one_hour_ago = now - timedelta(hours=1)
-
-    recent_cancels = [c for c in cancels if datetime.fromisoformat(c) > one_hour_ago]
+    recent_cancels = [
+        c for c in cancels
+        if (parsed := _parse_ts_ist_safe(c)) is not None and parsed > one_hour_ago
+    ]
 
     
 
@@ -1011,10 +1038,14 @@ async def cancel_customer_order(token: str, request: Request, customer_token: di
     except Exception:
         cancels = []
 
-    now = datetime.now()
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now = datetime.now(ist)
     cancels.append(now.isoformat())
     one_hour_ago = now - timedelta(hours=1)
-    recent_cancels = [c for c in cancels if datetime.fromisoformat(c) > one_hour_ago]
+    recent_cancels = [
+        c for c in cancels
+        if (parsed := _parse_ts_ist_safe(c)) is not None and parsed > one_hour_ago
+    ]
     await asyncio.to_thread(update_customer_cancels, phone, json.dumps(recent_cancels))
 
     ws_msg = {"type": "status_update", "token": token, "status": "Cancelled"}
@@ -2397,7 +2428,7 @@ def api_jarvis_history(limit: int = 25, admin: dict = Depends(get_current_admin)
 
 
 # ── Mount Modular Routers (Auth v2 + WhatsApp Webhooks + AI Analyst) ───
-app.include_router(build_auth_v2_router(check_rate_limit, create_access_token, get_current_customer))
+app.include_router(build_auth_v2_router(check_rate_limit, create_access_token, get_current_customer, decode_customer_jwt))
 app.include_router(build_whatsapp_router(get_current_admin))
 app.include_router(build_ai_agent_router(get_current_admin, check_rate_limit))
 

@@ -20,12 +20,32 @@ from database import (
     restore_order_stock,
     update_order_status,
 )
-from db_ai_agent import create_proposal, get_proposal, resolve_proposal
+from db_ai_agent import claim_proposal, create_proposal, get_proposal, resolve_proposal
 from models import ProductUpdate
 from services.phone_validation import normalize_indian_phone
 from services.whatsapp import notify_customer_order_event, send_text
 
 ALLOWED_ORDER_STATUSES = {"Processing", "Ready for Pickup", "Delivered", "Cancelled"}
+ALLOWED_TRANSITIONS = {
+    "Processing": {"Ready for Pickup", "Cancelled"},
+    "Ready for Pickup": {"Delivered", "Cancelled"},
+    "Delivered": set(),
+    "Cancelled": set(),
+}
+
+
+def _validate_order_transition(order: dict, new_status: str) -> str:
+    """Return an error message if transition violates order state/payment/OTP rules, else empty string."""
+    current = str(order.get("status") or "Processing")
+    if current == new_status:
+        return f"Order #{order.get('token')} is already '{new_status}'."
+    if new_status not in ALLOWED_TRANSITIONS.get(current, set()):
+        return f"Cannot transition order from '{current}' to '{new_status}'."
+    if new_status in ("Ready for Pickup", "Delivered") and str(order.get("payment_method") or "").lower() == "upi" and str(order.get("payment_status") or "").lower() != "paid":
+        return "UPI payment must be confirmed before marking this order ready or delivered."
+    if new_status == "Delivered" and str(order.get("delivery_type") or "pickup").lower() == "delivery":
+        return "Delivery orders require customer OTP verification and must be marked Delivered in the Orders tab."
+    return ""
 
 
 def propose_product_updates(changes: List[Dict[str, Any]], reason: str = "") -> dict:
@@ -109,8 +129,9 @@ def propose_order_status_change(order_token: str, new_status: str, reason: str =
     if not order:
         return {"error": f"Order #{tok} not found."}
     current = str(order.get("status") or "")
-    if current == status_clean:
-        return {"error": f"Order #{tok} is already '{status_clean}'."}
+    rule_err = _validate_order_transition(order, status_clean)
+    if rule_err:
+        return {"error": rule_err}
 
     title = f"Order #{tok}: {current} → {status_clean}"
     proposal = create_proposal(
@@ -159,12 +180,13 @@ def propose_whatsapp_nudge(phone: str, message: str, reason: str = "") -> dict:
 
 
 def approve_and_execute_proposal(proposal_id: int) -> dict:
-    """Execute a pending proposal atomically and mark resolved (cannot execute twice)."""
-    prop = get_proposal(proposal_id)
+    """Claim a pending proposal atomically, execute it once, and record final outcome."""
+    prop = claim_proposal(proposal_id)
     if not prop:
-        return {"ok": False, "error": "Proposal not found."}
-    if prop["status"] != "pending":
-        return {"ok": False, "error": f"Proposal already {prop['status']}."}
+        existing = get_proposal(proposal_id)
+        if not existing:
+            return {"ok": False, "error": "Proposal not found."}
+        return {"ok": False, "error": f"Proposal already {existing['status']}."}
 
     atype = prop["action_type"]
     payload = prop.get("payload") or {}
@@ -192,6 +214,10 @@ def approve_and_execute_proposal(proposal_id: int) -> dict:
         if not order:
             resolved = resolve_proposal(proposal_id, "failed", {"error": "Order disappeared"})
             return {"ok": False, "error": f"Order #{tok} not found.", "proposal": resolved}
+        rule_err = _validate_order_transition(order, new_status)
+        if rule_err:
+            resolved = resolve_proposal(proposal_id, "failed", {"error": rule_err})
+            return {"ok": False, "error": rule_err, "proposal": resolved}
         if new_status == "Delivered":
             ok = mark_delivered(tok, expected_status=expected)
         else:
@@ -211,6 +237,11 @@ def approve_and_execute_proposal(proposal_id: int) -> dict:
     elif atype == "whatsapp_nudge":
         phone = payload.get("phone", "")
         msg = payload.get("message", "")
+        cust = get_customer(phone)
+        if cust and not cust.get("whatsapp_opt_in", True):
+            err = f"Customer {phone} has opted out of promotional WhatsApp messages."
+            resolved = resolve_proposal(proposal_id, "failed", {"error": err})
+            return {"ok": False, "error": err, "proposal": resolved}
         wa_res = send_text(phone, msg, event_type="ai_approved_nudge")
         if not wa_res.get("ok"):
             resolved = resolve_proposal(proposal_id, "failed", wa_res)
@@ -218,7 +249,9 @@ def approve_and_execute_proposal(proposal_id: int) -> dict:
         result = {"whatsapp": "sent"}
 
     else:
-        return {"ok": False, "error": f"Unsupported action_type: {atype}"}
+        err = f"Unsupported action_type: {atype}"
+        resolved = resolve_proposal(proposal_id, "failed", {"error": err})
+        return {"ok": False, "error": err, "proposal": resolved}
 
     resolved = resolve_proposal(proposal_id, "executed", result)
     log_admin_audit("ai_proposal_approve", atype, str(proposal_id), {"title": prop["title"], "result": result})
@@ -226,11 +259,11 @@ def approve_and_execute_proposal(proposal_id: int) -> dict:
 
 
 def reject_proposal(proposal_id: int) -> dict:
-    prop = get_proposal(proposal_id)
-    if not prop:
-        return {"ok": False, "error": "Proposal not found."}
-    if prop["status"] != "pending":
-        return {"ok": False, "error": f"Proposal already {prop['status']}."}
-    resolved = resolve_proposal(proposal_id, "rejected", {"rejected_by": "admin"})
-    log_admin_audit("ai_proposal_reject", prop["action_type"], str(proposal_id), {"title": prop["title"]})
+    resolved = resolve_proposal(proposal_id, "rejected", {"rejected_by": "admin"}, allowed_statuses=("pending",))
+    if not resolved:
+        existing = get_proposal(proposal_id)
+        if not existing:
+            return {"ok": False, "error": "Proposal not found."}
+        return {"ok": False, "error": f"Proposal already {existing['status']}."}
+    log_admin_audit("ai_proposal_reject", resolved["action_type"], str(proposal_id), {"title": resolved["title"]})
     return {"ok": True, "proposal": resolved}

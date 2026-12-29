@@ -156,6 +156,8 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
             loadRules()
             loadProposals()
         } catch (err) {
+            setMessages(prev => prev.filter(m => m.id !== tempId))
+            setInput(text)
             setError(err?.message || 'Could not reach AI Analyst.')
         } finally {
             setBusy(false)
