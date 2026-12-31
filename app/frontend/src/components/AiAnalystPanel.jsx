@@ -20,7 +20,16 @@ const STARTER_PROMPTS = [
     "Out of stock items",
 ]
 
-export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
+export default function AiAnalystPanel({
+    adminToken,
+    lang = 'en-IN',
+    speakText,
+    replayText,
+    stopSpeaking,
+    isSpeaking = false,
+    speakingId = null,
+    voiceTriggerRef,
+}) {
     const [status, setStatus] = useState(null)
     const [subView, setSubView] = useState('chat') // 'chat' | 'proposals' | 'security' | 'chats' | 'rules'
     const [convId, setConvId] = useState(null)
@@ -34,6 +43,7 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
     const [error, setError] = useState('')
     const [listening, setListening] = useState(false)
     const recognitionRef = useRef(null)
+    const handleSendRef = useRef(null)
     const endRef = useRef(null)
 
     useEffect(() => () => {
@@ -44,44 +54,89 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
         }
     }, [])
 
-    const stopVoice = () => {
+    const stopVoice = useCallback(() => {
         try {
             recognitionRef.current?.stop()
         } catch {
             // ignore
         }
         setListening(false)
-    }
+    }, [])
 
-    const startVoice = () => {
+    const startVoice = useCallback(() => {
         const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
         if (!SpeechRec) {
-            setError('Voice input is not supported in this browser.')
+            const msg = 'Voice input is not supported in this browser.'
+            setError(msg)
+            speakText?.(msg, 'en', null, 'analyst-voice-err')
             return
         }
         setError('')
+        try {
+            stopSpeaking?.()
+            recognitionRef.current?.abort()
+        } catch {
+            // ignore
+        }
         try {
             const rec = new SpeechRec()
             rec.lang = lang || 'en-IN'
             rec.interimResults = true
             rec.maxAlternatives = 1
-            rec.onstart = () => setListening(true)
-            rec.onend = () => setListening(false)
-            rec.onerror = () => setListening(false)
-            rec.onresult = (event) => {
-                let transcript = ''
-                for (let i = 0; i < event.results.length; i += 1) {
-                    transcript += event.results[i][0].transcript
+            rec.continuous = false
+            let finalTranscript = ''
+
+            rec.onstart = () => {
+                setSubView('chat')
+                setListening(true)
+            }
+            rec.onerror = (event) => {
+                setListening(false)
+                if (event?.error === 'not-allowed') {
+                    const msg = 'Microphone permission denied. Please allow mic access.'
+                    setError(msg)
+                    speakText?.(msg, 'en', null, 'analyst-mic-err')
                 }
-                setInput(transcript.trim())
+            }
+            rec.onresult = (event) => {
+                let interim = ''
+                for (let i = event.resultIndex; i < event.results.length; i += 1) {
+                    const piece = event.results[i][0].transcript
+                    if (event.results[i].isFinal) {
+                        finalTranscript += `${piece} `
+                    } else {
+                        interim += piece
+                    }
+                }
+                setInput((finalTranscript + interim).trim())
+            }
+            rec.onend = () => {
+                setListening(false)
+                const spoken = finalTranscript.trim()
+                if (spoken && handleSendRef.current) {
+                    handleSendRef.current(spoken)
+                }
             }
             recognitionRef.current = rec
             rec.start()
         } catch {
             setListening(false)
-            setError('Could not start microphone. Please allow mic access.')
+            const msg = 'Could not start microphone. Please allow mic access.'
+            setError(msg)
+            speakText?.(msg, 'en', null, 'analyst-mic-err')
         }
-    }
+    }, [lang, speakText, stopSpeaking])
+
+    useEffect(() => {
+        if (!voiceTriggerRef) return undefined
+        voiceTriggerRef.current = () => {
+            if (listening) stopVoice()
+            else startVoice()
+        }
+        return () => {
+            voiceTriggerRef.current = null
+        }
+    }, [voiceTriggerRef, listening, startVoice, stopVoice])
 
     const loadStatus = useCallback(async () => {
         try {
@@ -130,9 +185,10 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
         endRef.current?.scrollIntoView({ behavior: 'smooth' })
     }, [messages, busy])
 
-    const handleSend = async (rawText) => {
+    const handleSend = useCallback(async (rawText) => {
         const text = String(rawText ?? input).trim()
         if (!text || busy) return
+        stopSpeaking?.()
         setError('')
         setInput('')
         setSubView('chat')
@@ -142,29 +198,39 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
         try {
             const res = await sendAiChat({ message: text, conversation_id: convId }, adminToken)
             if (res.conversation_id) setConvId(res.conversation_id)
+            const replyId = res.message?.id || `a-${Date.now()}`
+            const replyText = res.reply || ''
             setMessages(prev => [
                 ...prev,
                 {
-                    id: res.message?.id || `a-${Date.now()}`,
+                    id: replyId,
                     role: 'assistant',
-                    content: res.reply || '',
+                    content: replyText,
                     tool_trace: res.tool_trace || [],
                     status: res.status,
                 },
             ])
+            speakText?.(replyText, lang, null, replyId)
             loadConversations()
             loadRules()
             loadProposals()
         } catch (err) {
             setMessages(prev => prev.filter(m => m.id !== tempId))
             setInput(text)
-            setError(err?.message || 'Could not reach AI Analyst.')
+            const errMsg = err?.message || 'Could not reach AI Analyst.'
+            setError(errMsg)
+            speakText?.(errMsg, 'en', null, 'analyst-chat-err')
         } finally {
             setBusy(false)
         }
-    }
+    }, [input, busy, stopSpeaking, convId, adminToken, speakText, lang, loadConversations, loadRules, loadProposals])
+
+    useEffect(() => {
+        handleSendRef.current = handleSend
+    }, [handleSend])
 
     const openConversation = async (id) => {
+        stopSpeaking?.()
         setError('')
         setBusy(true)
         try {
@@ -172,14 +238,20 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
             setConvId(id)
             setMessages(data.messages || [])
             setSubView('chat')
+            if (data.conversation?.title) {
+                speakText?.(`Opened chat: ${data.conversation.title}`, lang, null, `conv-${id}`)
+            }
         } catch (err) {
-            setError(err?.message || 'Failed to load chat.')
+            const errMsg = err?.message || 'Failed to load chat.'
+            setError(errMsg)
+            speakText?.(errMsg, 'en', null, 'analyst-conv-err')
         } finally {
             setBusy(false)
         }
     }
 
     const handleNewChat = () => {
+        stopSpeaking?.()
         setConvId(null)
         setMessages([])
         setError('')
@@ -192,6 +264,7 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
             await deleteAiConversation(id, adminToken)
             if (convId === id) handleNewChat()
             loadConversations()
+            speakText?.('Conversation deleted.', 'en', null, `conv-del-${id}`)
         } catch {
             // ignore
         }
@@ -206,8 +279,11 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
             setRuleInput('')
             loadRules()
             loadStatus()
+            speakText?.(`Saved rule to memory: ${text}`, lang, null, 'analyst-rule-add')
         } catch (err) {
-            setError(err?.message || 'Could not save rule.')
+            const errMsg = err?.message || 'Could not save rule.'
+            setError(errMsg)
+            speakText?.(errMsg, 'en', null, 'analyst-rule-err')
         }
     }
 
@@ -216,6 +292,7 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
             await deleteAiRule(id, adminToken)
             loadRules()
             loadStatus()
+            speakText?.('Rule removed from memory.', 'en', null, `rule-del-${id}`)
         } catch {
             // ignore
         }
@@ -276,11 +353,27 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
                 )}
 
                 {subView === 'proposals' && (
-                    <AiProposalsView proposals={proposals} adminToken={adminToken} onRefresh={loadProposals} />
+                    <AiProposalsView
+                        proposals={proposals}
+                        adminToken={adminToken}
+                        onRefresh={loadProposals}
+                        lang={lang}
+                        speakText={speakText}
+                        replayText={replayText}
+                        isSpeaking={isSpeaking}
+                        speakingId={speakingId}
+                    />
                 )}
 
                 {subView === 'security' && (
-                    <AiSecurityView adminToken={adminToken} />
+                    <AiSecurityView
+                        adminToken={adminToken}
+                        lang={lang}
+                        speakText={speakText}
+                        replayText={replayText}
+                        isSpeaking={isSpeaking}
+                        speakingId={speakingId}
+                    />
                 )}
 
                 {subView === 'chats' && (
@@ -340,8 +433,19 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
                         ) : (
                             rules.map(r => (
                                 <div key={r.id} className="jarvis-history-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                                    <span style={{ fontSize: 12, color: '#f1f5f9' }}>{r.rule_text}</span>
-                                    <button type="button" className="jarvis-chip-btn" onClick={() => handleDeleteRule(r.id)}>×</button>
+                                    <span style={{ fontSize: 12, color: '#f1f5f9', flex: 1 }}>{r.rule_text}</span>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                                        <button
+                                            type="button"
+                                            className={`jarvis-speak-btn ${isSpeaking && speakingId === `rule-${r.id}` ? 'active' : ''}`}
+                                            onClick={() => replayText?.(r.rule_text, lang, `rule-${r.id}`)}
+                                            title={isSpeaking && speakingId === `rule-${r.id}` ? 'Stop reading' : 'Read rule aloud'}
+                                            aria-label={isSpeaking && speakingId === `rule-${r.id}` ? 'Stop reading rule' : 'Read rule aloud'}
+                                        >
+                                            {isSpeaking && speakingId === `rule-${r.id}` ? '⏹' : '🔊'}
+                                        </button>
+                                        <button type="button" className="jarvis-chip-btn" onClick={() => handleDeleteRule(r.id)}>×</button>
+                                    </div>
                                 </div>
                             ))
                         )}
@@ -375,11 +479,22 @@ export default function AiAnalystPanel({ adminToken, lang = 'en-IN' }) {
                                 {m.role !== 'user' && (
                                     <div className="jarvis-msg-meta">
                                         <span>🧠 ANALYST</span>
-                                        {m.tool_trace?.length > 0 && (
-                                            <span style={{ fontSize: 10, color: '#6ee7b7' }}>
-                                                {m.tool_trace.length} DB {m.tool_trace.length === 1 ? 'query' : 'queries'}
-                                            </span>
-                                        )}
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                            {m.tool_trace?.length > 0 && (
+                                                <span style={{ fontSize: 10, color: '#6ee7b7' }}>
+                                                    {m.tool_trace.length} DB {m.tool_trace.length === 1 ? 'query' : 'queries'}
+                                                </span>
+                                            )}
+                                            <button
+                                                type="button"
+                                                className={`jarvis-speak-btn ${isSpeaking && speakingId === m.id ? 'active' : ''}`}
+                                                onClick={() => replayText?.(m.content, lang, m.id)}
+                                                title={isSpeaking && speakingId === m.id ? 'Stop reading' : 'Read aloud'}
+                                                aria-label={isSpeaking && speakingId === m.id ? 'Stop reading reply' : 'Read reply aloud'}
+                                            >
+                                                {isSpeaking && speakingId === m.id ? '⏹' : '🔊'}
+                                            </button>
+                                        </span>
                                     </div>
                                 )}
                                 <div style={{ whiteSpace: 'pre-wrap' }}>{m.content}</div>

@@ -7,6 +7,7 @@ import {
     getJarvisHistory,
 } from '../api'
 import AiAnalystPanel from './AiAnalystPanel'
+import { speakSequence, stopSpeech } from '../utils/speech'
 import './JarvisSuperBot.css'
 
 const GRACE_SECONDS = 12
@@ -64,9 +65,18 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
     const [open, setOpen] = useState(false)
     const [view, setView] = useState('chat') // 'chat' | 'history'
     const [lang, setLang] = useState('en-IN') // 'en-IN' (English/Hinglish) | 'hi-IN' (Hindi)
-    const [voiceReply, setVoiceReply] = useState(true)
+    const [voiceReply, setVoiceReply] = useState(() => {
+        try {
+            const saved = localStorage.getItem('kgs_k_voice_reply')
+            return saved === null ? true : saved === 'true'
+        } catch {
+            return true
+        }
+    })
     const [handsFree, setHandsFree] = useState(true)
     const [safePreview, setSafePreview] = useState(false)
+    const [isSpeaking, setIsSpeaking] = useState(false)
+    const [speakingId, setSpeakingId] = useState(null)
 
     const [orbState, setOrbState] = useState('idle') // idle | listening | processing | applied | warning | reverted
     const [listening, setListening] = useState(false)
@@ -115,6 +125,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
     const sessionCtxRef = useRef(sessionCtx)
     const handleSendRef = useRef(null)
     const followUpListenRef = useRef(false)
+    const analystVoiceTriggerRef = useRef(null)
 
     useEffect(() => {
         sessionCtxRef.current = sessionCtx
@@ -136,25 +147,81 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
         return () => clearTimeout(t)
     }, [graceRemaining, orbState])
 
-    // Speech synthesis helper
-    const speakText = useCallback((text, responseLang = 'en', onEnd = null) => {
-        if (!voiceReply || !('speechSynthesis' in window) || !text) {
+    useEffect(() => () => {
+        stopSpeech()
+        try {
+            recognitionRef.current?.stop()
+        } catch {
+            // noop
+        }
+    }, [])
+
+    useEffect(() => {
+        try {
+            localStorage.setItem('kgs_k_voice_reply', String(voiceReply))
+        } catch {
+            // ignore storage failures
+        }
+        if (!voiceReply) {
+            stopSpeech()
+            setIsSpeaking(false)
+            setSpeakingId(null)
+        }
+    }, [voiceReply])
+
+    const stopSpeaking = useCallback(() => {
+        stopSpeech()
+        setIsSpeaking(false)
+        setSpeakingId(null)
+    }, [])
+
+    const toggleVoiceReply = useCallback(() => {
+        setVoiceReply(prev => !prev)
+    }, [])
+
+    // Core speech synthesis helper (works across Chat, Analyst, Actions, Security, Memory, Log)
+    const runSpeak = useCallback((text, responseLang = 'en', onEnd = null, msgId = null) => {
+        if (!text) {
             if (onEnd) onEnd()
             return
         }
-        try {
-            window.speechSynthesis.cancel()
-            const utter = new SpeechSynthesisUtterance(text)
-            utter.lang = responseLang === 'hi' ? 'hi-IN' : 'en-IN'
-            utter.rate = 1.06
-            utter.pitch = 1.0
-            utter.onend = () => { if (onEnd) onEnd() }
-            utter.onerror = () => { if (onEnd) onEnd() }
-            window.speechSynthesis.speak(utter)
-        } catch {
-            if (onEnd) onEnd()
+        const started = speakSequence(text, {
+            lang: responseLang === 'hi' || responseLang === 'hi-IN' ? 'hi-IN' : 'en-IN',
+            rate: 1.04,
+            pitch: 1.0,
+            onStart: () => {
+                setIsSpeaking(true)
+                setSpeakingId(msgId)
+            },
+            onEnd: () => {
+                setIsSpeaking(false)
+                setSpeakingId(null)
+                if (onEnd) onEnd()
+            },
+        })
+        if (!started) {
+            setIsSpeaking(false)
+            setSpeakingId(null)
         }
-    }, [voiceReply])
+    }, [])
+
+    // Auto-speak helper (respects Voice Reply toggle)
+    const speakText = useCallback((text, responseLang = 'en', onEnd = null, msgId = null) => {
+        if (!voiceReply || !text) {
+            if (onEnd) onEnd()
+            return
+        }
+        runSpeak(text, responseLang, onEnd, msgId)
+    }, [voiceReply, runSpeak])
+
+    // Manual Listen / Replay / Stop button handler (always speaks on user tap)
+    const replayText = useCallback((text, responseLang = 'en', msgId = null) => {
+        if (isSpeaking && msgId !== null && speakingId === msgId) {
+            stopSpeaking()
+            return
+        }
+        runSpeak(text, responseLang, null, msgId)
+    }, [isSpeaking, speakingId, stopSpeaking, runSpeak])
 
     const stopListening = useCallback(() => {
         try {
@@ -169,19 +236,22 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
     const startListening = useCallback((isFollowUp = false) => {
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition
         if (!SR) {
+            const errText = 'Voice recognition is not supported in this browser. Please use Chrome/Edge or type your command below.'
+            const errId = `err-${Date.now()}`
             setMessages(prev => [
                 ...prev,
                 {
-                    id: `err-${Date.now()}`,
+                    id: errId,
                     role: 'bot',
                     status: 'unknown',
-                    text: 'Voice recognition is not supported in this browser. Please use Chrome/Edge or type your command below.',
+                    text: errText,
                 },
             ])
+            speakText(errText, 'en', null, errId)
             return
         }
         try {
-            window.speechSynthesis?.cancel()
+            stopSpeaking()
             recognitionRef.current?.abort()
         } catch {
             // noop
@@ -221,15 +291,18 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
             setListening(false)
             setInterimText('')
             if (event.error === 'not-allowed') {
+                const micText = 'Microphone permission denied. Please allow mic access in your browser address bar.'
+                const micId = `mic-${Date.now()}`
                 setMessages(prev => [
                     ...prev,
                     {
-                        id: `mic-${Date.now()}`,
+                        id: micId,
                         role: 'bot',
                         status: 'unknown',
-                        text: 'Microphone permission denied. Please allow mic access in your browser address bar.',
+                        text: micText,
                     },
                 ])
+                speakText(micText, 'en', null, micId)
             }
             if (orbState === 'listening') setOrbState('idle')
         }
@@ -252,7 +325,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
             setListening(false)
             setOrbState('idle')
         }
-    }, [lang, orbState])
+    }, [lang, orbState, speakText, stopSpeaking])
 
     const handleSend = useCallback(async (rawText, opts = {}) => {
         const text = (rawText || '').trim()
@@ -457,22 +530,24 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                     followUpListenRef.current = false
                     setTimeout(() => startListening(true), 250)
                 }
-            })
+            }, msgId)
         } catch (err) {
             setOrbState('idle')
             const rawErr = err.message || 'Could not process command.'
             const friendly = rawErr === 'Not Found'
                 ? 'Backend API for K returned 404 — redeploy your Railway backend so the latest endpoints are live.'
                 : rawErr
+            const errId = `e-${Date.now()}`
             setMessages(prev => [
                 ...prev,
                 {
-                    id: `e-${Date.now()}`,
+                    id: errId,
                     role: 'bot',
                     status: 'unknown',
                     text: friendly,
                 },
             ])
+            speakText(friendly, 'en', null, errId)
         } finally {
             setBusy(false)
         }
@@ -482,20 +557,25 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
         handleSendRef.current = handleSend
     }, [handleSend])
 
-    // Keyboard shortcut: Alt+Space toggles listening (skip when typing inside form fields)
+    // Keyboard shortcut: Alt+Space toggles listening in active mode (Chat or Analyst)
     useEffect(() => {
         const onKey = (e) => {
             const tag = e.target?.tagName
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
             if (e.altKey && e.code === 'Space') {
                 e.preventDefault()
-                if (listening) stopListening()
-                else startListening(false)
+                if (open && view === 'analyst' && analystVoiceTriggerRef.current) {
+                    analystVoiceTriggerRef.current()
+                } else if (listening) {
+                    stopListening()
+                } else {
+                    startListening(false)
+                }
             }
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-    }, [listening, startListening, stopListening])
+    }, [open, view, listening, startListening, stopListening])
 
     const handleQuickUndo = async (logId) => {
         setBusy(true)
@@ -508,24 +588,28 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
             if (onProductsChanged) {
                 onProductsChanged(res.reverted_product_ids || [], 'reverted', res.reply)
             }
+            const undoId = `undo-${Date.now()}`
             setMessages(prev => [
                 ...prev,
                 {
-                    id: `undo-${Date.now()}`,
+                    id: undoId,
                     role: 'bot',
                     status: 'undone',
                     text: res.reply,
                     changes: res.log?.changes || [],
                 },
             ])
-            speakText('Reverted! Wapas pehle jaisa kar diya.', 'hinglish')
+            speakText(res.reply || 'Reverted! Wapas pehle jaisa kar diya.', 'hinglish', null, undoId)
             if (view === 'history') loadHistory()
             setTimeout(() => setOrbState('idle'), 2200)
         } catch (err) {
+            const errText = err.message || 'Undo failed'
+            const errId = `uerr-${Date.now()}`
             setMessages(prev => [
                 ...prev,
-                { id: `uerr-${Date.now()}`, role: 'bot', status: 'unknown', text: err.message || 'Undo failed' },
+                { id: errId, role: 'bot', status: 'unknown', text: errText },
             ])
+            speakText(errText, 'en', null, errId)
         } finally {
             setBusy(false)
         }
@@ -557,10 +641,11 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
             if (onProductsChanged) {
                 onProductsChanged(res.updated_product_ids || [], 'applied', res.summary)
             }
+            const appId = `app-${Date.now()}`
             setMessages(prev => [
                 ...prev,
                 {
-                    id: `app-${Date.now()}`,
+                    id: appId,
                     role: 'bot',
                     status: 'applied',
                     text: res.reply,
@@ -569,13 +654,16 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                     changes: selected,
                 },
             ])
-            speakText(`Done! Updated ${selected.length} products live.`, 'en')
+            speakText(res.reply || `Done! Updated ${selected.length} products live.`, 'en', null, appId)
         } catch (err) {
             setOrbState('idle')
+            const errText = err.message || 'Apply failed'
+            const errId = `aerr-${Date.now()}`
             setMessages(prev => [
                 ...prev,
-                { id: `aerr-${Date.now()}`, role: 'bot', status: 'unknown', text: err.message || 'Apply failed' },
+                { id: errId, role: 'bot', status: 'unknown', text: errText },
             ])
+            speakText(errText, 'en', null, errId)
         } finally {
             setBusy(false)
         }
@@ -682,12 +770,34 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                 <div>
                                     <div className="jarvis-title">K</div>
                                     <div className="jarvis-subtitle">
-                                        {listening ? `Hearing (${lang === 'hi-IN' ? 'Hindi' : 'EN/HI/MR'})...` : 'Store AI • Voice & Live Ops'}
+                                        {listening ? `Hearing (${lang === 'hi-IN' ? 'Hindi' : 'EN/HI/MR'})...` : isSpeaking ? 'Speaking aloud...' : 'Store AI • Voice & Live Ops'}
                                     </div>
                                 </div>
                             </div>
                             <div className="jarvis-header-actions">
+                                {isSpeaking && (
+                                    <button
+                                        type="button"
+                                        className="jarvis-chip-btn jarvis-stop-speak-btn"
+                                        onClick={stopSpeaking}
+                                        title="Stop speaking"
+                                        aria-label="Stop speaking"
+                                    >
+                                        ⏹
+                                    </button>
+                                )}
                                 <button
+                                    type="button"
+                                    className={`jarvis-chip-btn jarvis-audio-chip ${voiceReply ? 'active' : ''}`}
+                                    onClick={toggleVoiceReply}
+                                    title={voiceReply ? 'Audio enabled across all modes (click to mute)' : 'Audio muted (click to enable voice replies in all modes)'}
+                                    aria-label={voiceReply ? 'Mute voice replies' : 'Enable voice replies'}
+                                    aria-pressed={voiceReply}
+                                >
+                                    {voiceReply ? '🔊' : '🔇'}
+                                </button>
+                                <button
+                                    type="button"
                                     className={`jarvis-chip-btn ${lang === 'hi-IN' ? 'active' : ''}`}
                                     onClick={() => setLang(l => (l === 'hi-IN' ? 'en-IN' : 'hi-IN'))}
                                     title="Switch speech recognition language between Hindi and English/Hinglish"
@@ -695,6 +805,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                     {lang === 'hi-IN' ? 'हिंदी' : 'EN/HI'}
                                 </button>
                                 <button
+                                    type="button"
                                     className={`jarvis-chip-btn ${view === 'analyst' ? 'active' : ''}`}
                                     onClick={() => setView(v => (v === 'analyst' ? 'chat' : 'analyst'))}
                                     title="AI Store Analyst — live database Q&A with persistent memory"
@@ -702,6 +813,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                     🧠 Analyst
                                 </button>
                                 <button
+                                    type="button"
                                     className={`jarvis-chip-btn ${view === 'history' ? 'active' : ''}`}
                                     onClick={toggleHistory}
                                     title="View Action Log & Undo"
@@ -709,6 +821,7 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                     ↺ Log
                                 </button>
                                 <button
+                                    type="button"
                                     className="jarvis-chip-btn"
                                     onClick={() => setOpen(false)}
                                     title="Minimize"
@@ -719,7 +832,18 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                         </div>
 
                         {view === 'analyst' ? (
-                            <AiAnalystPanel adminToken={adminToken} lang={lang} />
+                            <AiAnalystPanel
+                                adminToken={adminToken}
+                                lang={lang}
+                                voiceReply={voiceReply}
+                                onToggleVoiceReply={toggleVoiceReply}
+                                speakText={speakText}
+                                replayText={replayText}
+                                stopSpeaking={stopSpeaking}
+                                isSpeaking={isSpeaking}
+                                speakingId={speakingId}
+                                voiceTriggerRef={analystVoiceTriggerRef}
+                            />
                         ) : (
                         <>
                         {/* Mode toggles */}
@@ -753,14 +877,25 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                     ) : (
                                         history.map(item => (
                                             <div key={item.id} className={`jarvis-history-card ${item.status === 'reverted' ? 'reverted' : ''}`}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                                                     <strong style={{ color: '#f8fafc' }}>{item.summary}</strong>
-                                                    <span style={{
-                                                        fontSize: 10,
-                                                        fontWeight: 800,
-                                                        color: item.status === 'reverted' ? '#fda4af' : '#6ee7b7',
-                                                    }}>
-                                                        {item.status.toUpperCase()}
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                                        <button
+                                                            type="button"
+                                                            className={`jarvis-speak-btn ${isSpeaking && speakingId === `log-${item.id}` ? 'active' : ''}`}
+                                                            onClick={() => replayText(`${item.summary}. ${item.status}. Command: ${item.command_text}`, lang, `log-${item.id}`)}
+                                                            title={isSpeaking && speakingId === `log-${item.id}` ? 'Stop reading' : 'Read log entry aloud'}
+                                                            aria-label={isSpeaking && speakingId === `log-${item.id}` ? 'Stop reading log entry' : 'Read log entry aloud'}
+                                                        >
+                                                            {isSpeaking && speakingId === `log-${item.id}` ? '⏹' : '🔊'}
+                                                        </button>
+                                                        <span style={{
+                                                            fontSize: 10,
+                                                            fontWeight: 800,
+                                                            color: item.status === 'reverted' ? '#fda4af' : '#6ee7b7',
+                                                        }}>
+                                                            {item.status.toUpperCase()}
+                                                        </span>
                                                     </span>
                                                 </div>
                                                 <div style={{ color: '#94a3b8', fontSize: 10.5, marginBottom: 6 }}>
@@ -801,7 +936,18 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                                             <span className="jarvis-conf-badge">{msg.confidence}% MATCH</span>
                                                         )}
                                                     </span>
-                                                    {msg.language && <span>{msg.language.toUpperCase()}</span>}
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                                        {msg.language && <span>{msg.language.toUpperCase()}</span>}
+                                                        <button
+                                                            type="button"
+                                                            className={`jarvis-speak-btn ${isSpeaking && speakingId === msg.id ? 'active' : ''}`}
+                                                            onClick={() => replayText(msg.text, msg.language || lang, msg.id)}
+                                                            title={isSpeaking && speakingId === msg.id ? 'Stop reading' : 'Read aloud'}
+                                                            aria-label={isSpeaking && speakingId === msg.id ? 'Stop reading message' : 'Read message aloud'}
+                                                        >
+                                                            {isSpeaking && speakingId === msg.id ? '⏹' : '🔊'}
+                                                        </button>
+                                                    </span>
                                                 </div>
                                             )}
                                             <div>{msg.text}</div>
@@ -913,7 +1059,10 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                                                             onClick={() => {
                                                                 setSessionCtx(p => ({ ...p, pendingConfirm: null }))
                                                                 setOrbState('idle')
-                                                                setMessages(prev => [...prev, { id: `c-${Date.now()}`, role: 'bot', status: 'ack', text: 'Cancelled! No changes made.' }])
+                                                                const cText = 'Cancelled! No changes made.'
+                                                                const cId = `c-${Date.now()}`
+                                                                setMessages(prev => [...prev, { id: cId, role: 'bot', status: 'ack', text: cText }])
+                                                                speakText(cText, 'en', null, cId)
                                                             }}
                                                         >
                                                             Cancel
@@ -1070,6 +1219,8 @@ export default function JarvisSuperBot({ adminToken, onProductsChanged, onNaviga
                     onClick={() => {
                         if (!open) {
                             setOpen(true)
+                        } else if (view === 'analyst' && analystVoiceTriggerRef.current) {
+                            analystVoiceTriggerRef.current()
                         } else if (listening) {
                             stopListening()
                         } else {

@@ -8,7 +8,30 @@ const SEV_COLORS = {
     LOW: '#60a5fa',
 }
 
-export function AiProposalsView({ proposals, adminToken, onRefresh }) {
+function formatProposalSpeech(p) {
+    const parts = [p.title, p.reason].filter(Boolean)
+    if (p.preview?.rows?.length > 0) {
+        parts.push(`${p.preview.rows.length} product changes proposed.`)
+    }
+    if (p.preview?.message) {
+        parts.push(`WhatsApp message: ${p.preview.message}`)
+    }
+    if (p.action_type === 'order_status_update' && p.preview?.from && p.preview?.to) {
+        parts.push(`Order ${p.preview.token} from ${p.preview.from} to ${p.preview.to}.`)
+    }
+    return parts.join('. ')
+}
+
+export function AiProposalsView({
+    proposals,
+    adminToken,
+    onRefresh,
+    lang = 'en-IN',
+    speakText,
+    replayText,
+    isSpeaking = false,
+    speakingId = null,
+}) {
     const [busyId, setBusyId] = useState(null)
     const [feedback, setFeedback] = useState('')
 
@@ -18,14 +41,20 @@ export function AiProposalsView({ proposals, adminToken, onRefresh }) {
         try {
             if (action === 'approve') {
                 await approveAiProposal(id, adminToken)
-                setFeedback(`Proposal #${id} approved and executed.`)
+                const msg = `Proposal #${id} approved and executed.`
+                setFeedback(msg)
+                speakText?.(msg, 'en', null, `prop-fb-${id}`)
             } else {
                 await rejectAiProposal(id, adminToken)
-                setFeedback(`Proposal #${id} rejected.`)
+                const msg = `Proposal #${id} rejected.`
+                setFeedback(msg)
+                speakText?.(msg, 'en', null, `prop-fb-${id}`)
             }
             onRefresh?.()
         } catch (err) {
-            setFeedback(err?.message || 'Action failed.')
+            const msg = err?.message || 'Action failed.'
+            setFeedback(msg)
+            speakText?.(msg, 'en', null, 'prop-fb-err')
         } finally {
             setBusyId(null)
         }
@@ -46,14 +75,25 @@ export function AiProposalsView({ proposals, adminToken, onRefresh }) {
             )}
             {proposals.map(p => (
                 <div key={p.id} className="jarvis-history-card" style={{ marginBottom: 6 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                         <strong style={{ color: '#f8fafc', fontSize: 12 }}>{p.title}</strong>
-                        <span style={{
-                            fontSize: 9.5,
-                            fontWeight: 800,
-                            color: p.status === 'executed' ? '#6ee7b7' : p.status === 'pending' ? '#fde047' : '#fda4af',
-                        }}>
-                            {String(p.status).toUpperCase()}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                            <button
+                                type="button"
+                                className={`jarvis-speak-btn ${isSpeaking && speakingId === `prop-${p.id}` ? 'active' : ''}`}
+                                onClick={() => replayText?.(formatProposalSpeech(p), lang, `prop-${p.id}`)}
+                                title={isSpeaking && speakingId === `prop-${p.id}` ? 'Stop reading' : 'Read proposal aloud'}
+                                aria-label={isSpeaking && speakingId === `prop-${p.id}` ? 'Stop reading proposal' : 'Read proposal aloud'}
+                            >
+                                {isSpeaking && speakingId === `prop-${p.id}` ? '⏹' : '🔊'}
+                            </button>
+                            <span style={{
+                                fontSize: 9.5,
+                                fontWeight: 800,
+                                color: p.status === 'executed' ? '#6ee7b7' : p.status === 'pending' ? '#fde047' : '#fda4af',
+                            }}>
+                                {String(p.status).toUpperCase()}
+                            </span>
                         </span>
                     </div>
                     {p.reason && (
@@ -106,7 +146,27 @@ export function AiProposalsView({ proposals, adminToken, onRefresh }) {
     )
 }
 
-export function AiSecurityView({ adminToken }) {
+function formatSecuritySummary(report, includeDetails = false) {
+    if (!report) return ''
+    const c = report.summary_counts || {}
+    const head = `Security score ${report.security_score} out of 100. Scanned ${report.orders_scanned} orders and ${report.products_scanned} products. ${c.CRITICAL || 0} critical, ${c.HIGH || 0} high, ${c.MEDIUM || 0} medium, ${c.LOW || 0} low findings.`
+    if (!report.findings?.length) {
+        return `${head} No runtime anomalies or config issues detected.`
+    }
+    const list = includeDetails ? report.findings : report.findings.slice(0, 3)
+    const details = list.map(f => `${f.severity}: ${f.title}. ${f.evidence}. Fix: ${f.recommendation}`).join('. ')
+    const extra = !includeDetails && report.findings.length > 3 ? ` Plus ${report.findings.length - 3} more findings.` : ''
+    return `${head} ${details}${extra}`
+}
+
+export function AiSecurityView({
+    adminToken,
+    lang = 'en-IN',
+    speakText,
+    replayText,
+    isSpeaking = false,
+    speakingId = null,
+}) {
     const [report, setReport] = useState(null)
     const [loading, setLoading] = useState(false)
     const [err, setErr] = useState('')
@@ -117,8 +177,11 @@ export function AiSecurityView({ adminToken }) {
         try {
             const data = await runAiSecurityAudit(adminToken)
             setReport(data)
+            speakText?.(formatSecuritySummary(data, false), lang, null, 'sec-summary')
         } catch (e) {
-            setErr(e?.message || 'Security scan failed.')
+            const msg = e?.message || 'Security scan failed.'
+            setErr(msg)
+            speakText?.(msg, 'en', null, 'sec-err')
         } finally {
             setLoading(false)
         }
@@ -143,10 +206,21 @@ export function AiSecurityView({ adminToken }) {
             {report && (
                 <>
                     <div className="jarvis-history-card" style={{ marginBottom: 8 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                             <strong style={{ color: '#f8fafc', fontSize: 13 }}>Score: {report.security_score}/100</strong>
-                            <span style={{ fontSize: 10.5, color: '#94a3b8' }}>
-                                {report.orders_scanned} orders • {report.products_scanned} SKUs
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                <span style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                                    {report.orders_scanned} orders • {report.products_scanned} SKUs
+                                </span>
+                                <button
+                                    type="button"
+                                    className={`jarvis-speak-btn ${isSpeaking && speakingId === 'sec-summary' ? 'active' : ''}`}
+                                    onClick={() => replayText?.(formatSecuritySummary(report, true), lang, 'sec-summary')}
+                                    title={isSpeaking && speakingId === 'sec-summary' ? 'Stop reading' : 'Read full security report aloud'}
+                                    aria-label={isSpeaking && speakingId === 'sec-summary' ? 'Stop reading security report' : 'Read full security report aloud'}
+                                >
+                                    {isSpeaking && speakingId === 'sec-summary' ? '⏹' : '🔊'}
+                                </button>
                             </span>
                         </div>
                         <div style={{ fontSize: 10.5, color: '#cbd5e1', marginTop: 4 }}>
@@ -160,10 +234,21 @@ export function AiSecurityView({ adminToken }) {
                     ) : (
                         report.findings.map((f, idx) => (
                             <div key={`${f.title}-${idx}`} className="jarvis-history-card" style={{ marginBottom: 6 }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 2 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 2 }}>
                                     <strong style={{ color: '#f8fafc', fontSize: 11.5 }}>{f.title}</strong>
-                                    <span style={{ fontSize: 9.5, fontWeight: 800, color: SEV_COLORS[f.severity] || '#cbd5e1' }}>
-                                        {f.severity}
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                                        <button
+                                            type="button"
+                                            className={`jarvis-speak-btn ${isSpeaking && speakingId === `sec-f-${idx}` ? 'active' : ''}`}
+                                            onClick={() => replayText?.(`${f.severity}: ${f.title}. ${f.evidence}. Fix: ${f.recommendation}`, lang, `sec-f-${idx}`)}
+                                            title={isSpeaking && speakingId === `sec-f-${idx}` ? 'Stop reading' : 'Read finding aloud'}
+                                            aria-label={isSpeaking && speakingId === `sec-f-${idx}` ? 'Stop reading finding' : 'Read finding aloud'}
+                                        >
+                                            {isSpeaking && speakingId === `sec-f-${idx}` ? '⏹' : '🔊'}
+                                        </button>
+                                        <span style={{ fontSize: 9.5, fontWeight: 800, color: SEV_COLORS[f.severity] || '#cbd5e1' }}>
+                                            {f.severity}
+                                        </span>
                                     </span>
                                 </div>
                                 <div style={{ fontSize: 10.5, color: '#cbd5e1', marginBottom: 2 }}>{f.evidence}</div>
