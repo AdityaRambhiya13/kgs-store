@@ -1655,6 +1655,101 @@ def plan_jarvis_action(
     }
 
 
+def _parse_measure(text: str, allow_bare_unit: bool = False) -> Optional[Tuple[str, float, str]]:
+    """Parse a single unambiguous weight/volume measure into (dimension, base_amount, display_label).
+
+    Returns ("mass", grams, label) or ("vol", ml, label), or None if absent/ambiguous.
+    """
+    if not text:
+        return None
+    s = str(text).strip().lower()
+    if not s or "+" in s:
+        return None
+    # Skip multi-pack expressions like "2 x 500g" or "pack of 4 x 1kg"
+    if re.search(r"\d\s*[x×]\s*\d", s):
+        return None
+
+    m = re.search(
+        r"(?<![0-9.])(\d+(?:\.\d+)?)\s*(kgs?|kilograms?|kilos?|grams?|grms?|gms?|gm|g|ltrs?|litres?|liters?|ltr|l|ml)\b",
+        s,
+        re.IGNORECASE,
+    )
+    if m:
+        val = float(m.group(1))
+        if val <= 0:
+            return None
+        u = m.group(2).lower()
+        val_str = str(int(val)) if val.is_integer() else f"{val:g}"
+        if u.startswith("k"):
+            return ("mass", val * 1000.0, f"{val_str}kg")
+        if u.startswith("g"):
+            return ("mass", val, f"{val_str}g")
+        if u == "ml":
+            return ("vol", val, f"{val_str}ml")
+        if u.startswith("l"):
+            return ("vol", val * 1000.0, f"{val_str}l")
+        return None
+
+    if allow_bare_unit:
+        m_bare = re.fullmatch(r"(?:/|per\s+)?(kgs?|kilograms?|kilos?|ltrs?|litres?|liters?|ltr|l)", s)
+        if m_bare:
+            u = m_bare.group(1).lower()
+            if u.startswith("k"):
+                return ("mass", 1000.0, "1kg")
+            return ("vol", 1000.0, "1l")
+    return None
+
+
+def _resolve_quantity_for_unit(
+    requested_unit: Optional[str],
+    base_qty: int,
+    product: dict,
+) -> Tuple[int, Optional[str], bool]:
+    """Convert a requested pack weight/volume (e.g. '5kg') into an integer SKU count.
+
+    Returns (suggested_qty, unit_note, unit_mismatch).
+    """
+    safe_base = max(1, min(100, int(base_qty or 1)))
+    if not requested_unit:
+        return safe_base, None, False
+    if _unit_matches_product(requested_unit, product):
+        return safe_base, None, False
+
+    req_measure = _parse_measure(requested_unit, allow_bare_unit=False)
+    prod_unit_raw = str(product.get("unit") or "").strip()
+    prod_name_raw = str(product.get("name") or "").strip()
+    prod_measure = (
+        _parse_measure(prod_unit_raw, allow_bare_unit=True)
+        or _parse_measure(prod_name_raw, allow_bare_unit=False)
+    )
+
+    if req_measure and prod_measure:
+        req_dim, req_amt, req_label = req_measure
+        prod_dim, prod_amt, prod_label = prod_measure
+        if req_dim == prod_dim and prod_amt > 0:
+            ratio = req_amt / prod_amt
+            nearest = round(ratio)
+            if ratio >= 1.0 and abs(ratio - nearest) < 1e-6:
+                mult = int(nearest)
+                raw_qty = safe_base * mult
+                if raw_qty > 100:
+                    return 100, f"Requested {req_label}, matched {prod_label} × 100 (max limit)", True
+                if safe_base > 1:
+                    note = f"{safe_base} × {req_label} → matched {prod_label} × {raw_qty}"
+                else:
+                    note = f"Requested {req_label} → matched {prod_label} × {raw_qty}"
+                return raw_qty, note, False
+            return safe_base, f"Requested {req_label}, matched {prod_label} — please check qty", True
+        return safe_base, f"Requested {req_label}, matched {prod_label} — please check qty", True
+
+    if req_measure:
+        _, _, req_label = req_measure
+        fallback_label = prod_unit_raw or "pack"
+        return safe_base, f"Requested {req_label}, matched {fallback_label} — please check qty", True
+
+    return safe_base, None, False
+
+
 def match_grocery_list(raw_text: str, products: List[dict], max_lines: int = 40) -> List[dict]:
     """Deterministically parse a pasted WhatsApp/plain-text grocery list into candidate catalog SKUs.
 
@@ -1673,17 +1768,17 @@ def match_grocery_list(raw_text: str, products: List[dict], max_lines: int = 40)
         if not line:
             continue
 
-        qty = 1
+        base_qty = 1
         # Trailing multiplier like "x2", "x 3", "2 pcs", "2 packets", "2 pkt"
         m_trail = re.search(r"\s+(?:x\s*(\d{1,2})|(\d{1,2})\s*(?:pcs?|pack(?:et)?s?|pkts?|nos?|units?|qty))\s*$", line, re.I)
         if m_trail:
-            qty = max(1, min(100, int(m_trail.group(1) or m_trail.group(2))))
+            base_qty = max(1, min(100, int(m_trail.group(1) or m_trail.group(2))))
             line = line[:m_trail.start()].strip()
         else:
             # Leading count only when it is a standalone token (not part of "500g" / "250ml") and NOT followed by a unit
             m_lead = re.match(r"^(\d{1,2})(?:\s*x\s*|\s+(?:pcs?|pkts?|pack(?:et)?s?)\s+|\s+)(?!(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|litre|liter)\b)(.+)$", line, re.I)
             if m_lead:
-                qty = max(1, min(100, int(m_lead.group(1))))
+                base_qty = max(1, min(100, int(m_lead.group(1))))
                 line = m_lead.group(2).strip()
 
         norm = _normalize_text(line)
@@ -1704,6 +1799,10 @@ def match_grocery_list(raw_text: str, products: List[dict], max_lines: int = 40)
             slim["confidence"] = p.get("confidence", top_conf or 75)
             slim["in_stock"] = p.get("in_stock", True) is not False
             slim["mrp"] = p.get("mrp", p.get("price", 0))
+            cand_qty, cand_note, cand_mismatch = _resolve_quantity_for_unit(unit_filter, base_qty, p)
+            slim["suggested_qty"] = cand_qty
+            slim["unit_note"] = cand_note
+            slim["unit_mismatch"] = cand_mismatch
             candidates.append(slim)
             if len(candidates) >= 5:
                 break
@@ -1716,7 +1815,10 @@ def match_grocery_list(raw_text: str, products: List[dict], max_lines: int = 40)
             "raw_line": raw_line,
             "parsed_query": clean_q or line,
             "unit_filter": unit_filter,
-            "quantity": qty,
+            "base_quantity": base_qty,
+            "quantity": best["suggested_qty"] if best else base_qty,
+            "unit_note": best.get("unit_note") if best else None,
+            "unit_mismatch": bool(best.get("unit_mismatch")) if best else False,
             "status": "matched" if best else "not_found",
             "best_match": best,
             "candidates": candidates,

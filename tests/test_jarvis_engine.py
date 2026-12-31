@@ -83,3 +83,65 @@ def test_match_grocery_list_deterministic():
     assert rows[2]["quantity"] == 3
     assert rows[2]["best_match"]["id"] == 5
     assert rows[3]["status"] == "not_found"
+
+
+def test_match_grocery_list_unit_conversion():
+    rice_catalog = [
+        {"id": 10, "name": "Kolam Rice", "base_name": "Kolam Rice", "unit": "1 kg", "price": 72.0, "mrp": 80.0, "category": "Atta, Rice & Dal", "sub_category": "Rice", "in_stock": True, "is_visible": True},
+        {"id": 11, "name": "Loose Sona Masoori Rice", "base_name": "Sona Masoori Rice", "unit": "kg", "price": 60.0, "mrp": 65.0, "category": "Atta, Rice & Dal", "sub_category": "Rice", "in_stock": True, "is_visible": True},
+        {"id": 12, "name": "Basmati Rice 500g", "base_name": "Basmati Rice", "unit": "500g", "price": 65.0, "mrp": 70.0, "category": "Atta, Rice & Dal", "sub_category": "Rice", "in_stock": True, "is_visible": True},
+        {"id": 13, "name": "Sunflower Oil 1l", "base_name": "Sunflower Oil", "unit": "1l", "price": 150.0, "mrp": 160.0, "category": "Oils", "sub_category": "Cooking Oil", "in_stock": True, "is_visible": True},
+    ]
+
+    # Exact multiple conversion: 5kg requested against 1kg SKU -> qty 5
+    rows = match_grocery_list("5kg kolam rice\n2 x 5kg kolam rice\n5kg loose sona masoori rice\n1.5kg basmati rice\n300g kolam rice\n2kg sunflower oil", rice_catalog)
+    assert rows[0]["best_match"]["id"] == 10
+    assert rows[0]["quantity"] == 5
+    assert rows[0]["base_quantity"] == 1
+    assert rows[0]["unit_mismatch"] is False
+    assert "5" in (rows[0]["unit_note"] or "")
+
+    # Leading multiplier + weight: 2 x 5kg against 1kg SKU -> qty 10
+    assert rows[1]["best_match"]["id"] == 10
+    assert rows[1]["quantity"] == 10
+    assert rows[1]["base_quantity"] == 2
+    assert rows[1]["unit_mismatch"] is False
+
+    # Bare "kg" unit treated as 1kg -> qty 5
+    assert rows[2]["best_match"]["id"] == 11
+    assert rows[2]["quantity"] == 5
+    assert rows[2]["unit_mismatch"] is False
+
+    # Non-integer kg against smaller 500g pack: 1.5kg -> 3 x 500g
+    assert rows[3]["best_match"]["id"] == 12
+    assert rows[3]["quantity"] == 3
+    assert rows[3]["unit_mismatch"] is False
+
+    # Non-divisible smaller request: 300g against 1kg SKU -> keep qty 1 & flag mismatch
+    assert rows[4]["best_match"]["id"] == 10
+    assert rows[4]["quantity"] == 1
+    assert rows[4]["unit_mismatch"] is True
+
+    # Dimension mismatch (mass vs volume): 2kg oil against 1l SKU -> flag mismatch
+    assert rows[5]["best_match"]["id"] == 13
+    assert rows[5]["quantity"] == 1
+    assert rows[5]["unit_mismatch"] is True
+
+
+def test_match_grocery_list_candidate_recalc_with_exact_and_fallback_skus():
+    catalog = [
+        {"id": 20, "name": "Daawat Basmati Rice 5kg", "base_name": "Daawat Basmati Rice", "unit": "5 kg", "price": 580.0, "mrp": 650.0, "category": "Atta, Rice & Dal", "sub_category": "Rice", "in_stock": True, "is_visible": True},
+        {"id": 21, "name": "Daawat Basmati Rice 1kg", "base_name": "Daawat Basmati Rice", "unit": "1 kg", "price": 120.0, "mrp": 135.0, "category": "Atta, Rice & Dal", "sub_category": "Rice", "in_stock": True, "is_visible": True},
+        {"id": 22, "name": "Daawat Basmati Rice Combo 2 x 500g", "base_name": "Daawat Basmati Rice Combo", "unit": "2 x 500g", "price": 115.0, "mrp": 130.0, "category": "Atta, Rice & Dal", "sub_category": "Rice", "in_stock": True, "is_visible": True},
+    ]
+    rows = match_grocery_list("5kg daawat basmati rice", catalog)
+    best = rows[0]["best_match"]
+    assert best["id"] == 20
+    assert rows[0]["quantity"] == 1
+    assert rows[0]["unit_mismatch"] is False
+    assert rows[0]["unit_note"] is None
+
+    cands_by_id = {c["id"]: c for c in rows[0]["candidates"]}
+    assert cands_by_id[21]["suggested_qty"] == 5
+    assert cands_by_id[21]["unit_mismatch"] is False
+    assert cands_by_id[22]["unit_mismatch"] is True

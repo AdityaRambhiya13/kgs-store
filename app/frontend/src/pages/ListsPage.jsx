@@ -32,7 +32,10 @@ export default function ListsPage() {
         ...m,
         selected: m.status === 'matched' && m.best_match?.in_stock !== false,
         chosenId: m.best_match?.id ?? null,
-        qty: m.quantity || 1,
+        baseQty: m.base_quantity || 1,
+        qty: m.best_match?.suggested_qty ?? m.quantity ?? 1,
+        unitNote: m.best_match?.unit_note ?? m.unit_note ?? null,
+        unitMismatch: Boolean(m.best_match?.unit_mismatch ?? m.unit_mismatch),
       }))
       setMatchRows(rows)
       if (rows.length === 0) setNotice('No grocery items detected in the pasted text.')
@@ -246,16 +249,33 @@ export default function ListsPage() {
             {matching ? 'Matching items...' : '🔍 Match Items from Catalog'}
           </button>
 
-          {matchRows.length > 0 && (
+          {matchRows.length > 0 && (() => {
+            const selectedRows = matchRows.filter(r => r.selected)
+            const matchedEstTotal = selectedRows.reduce((sum, r) => {
+              const c = getChosenCandidate(r)
+              return sum + Number(c?.price || 0) * Math.max(1, Number(r.qty) || 1)
+            }, 0)
+            const formatCandLabel = (c) => {
+              const u = String(c.unit || '').trim()
+              const nameNorm = String(c.name || '').toLowerCase().replace(/\s+/g, '')
+              const unitNorm = u.toLowerCase().replace(/\s+/g, '')
+              const showUnit = u && !nameNorm.includes(unitNorm)
+              return `${c.name}${showUnit ? ` (${u})` : ''} — ${formatINR(c.price)}${c.in_stock === false ? ' (Out of stock)' : ''}`
+            }
+            return (
             <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0f172a' }}>
-                Review Matches ({matchRows.filter(r => r.selected).length} selected)
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0f172a', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                <span>Review Matches ({selectedRows.length} selected)</span>
+                {selectedRows.length > 0 && (
+                  <span style={{ color: '#15803d' }}>Est. {formatINR(matchedEstTotal)}</span>
+                )}
               </div>
               {matchRows.map((row, idx) => {
                 const cand = getChosenCandidate(row)
                 const isOos = cand && cand.in_stock === false
+                const lineTotal = cand ? Number(cand.price || 0) * Math.max(1, Number(row.qty) || 1) : 0
                 return (
-                  <div key={`${row.raw_line}-${idx}`} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div key={`${row.raw_line}-${idx}`} style={{ background: '#fff', border: row.unitMismatch ? '1px solid #fcd34d' : '1px solid #e2e8f0', borderRadius: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <input
                         type="checkbox"
@@ -268,36 +288,67 @@ export default function ListsPage() {
                         &ldquo;{row.raw_line}&rdquo;
                       </span>
                       {cand && (
-                        <input
-                          type="number"
-                          min={1}
-                          max={100}
-                          value={row.qty}
-                          onChange={e => setMatchRows(prev => prev.map((r, i) => i === idx ? { ...r, qty: Math.max(1, Math.min(100, Number(e.target.value) || 1)) } : r))}
-                          aria-label={`Quantity for ${cand.name}`}
-                          style={{ width: 58, padding: '4px 6px', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 13 }}
-                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 11.5, color: '#64748b' }}>Qty</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={row.qty}
+                            onChange={e => {
+                              const nextQty = Math.max(1, Math.min(100, Number(e.target.value) || 1))
+                              setMatchRows(prev => prev.map((r, i) => i === idx ? { ...r, qty: nextQty, unitMismatch: false } : r))
+                            }}
+                            aria-label={`Quantity for ${cand.name}`}
+                            style={{ width: 58, padding: '4px 6px', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 13 }}
+                          />
+                          <span style={{ fontSize: 12.5, fontWeight: 700, color: '#0f172a', minWidth: 52, textAlign: 'right' }}>
+                            {formatINR(lineTotal)}
+                          </span>
+                        </div>
                       )}
                     </div>
                     {cand ? (
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <select
-                          value={row.chosenId || cand.id}
-                          onChange={e => {
-                            const newId = Number(e.target.value)
-                            const nextCand = (row.candidates || []).find(c => c.id === newId)
-                            setMatchRows(prev => prev.map((r, i) => i === idx ? { ...r, chosenId: newId, selected: nextCand?.in_stock !== false } : r))
-                          }}
-                          style={{ flex: '1 1 200px', padding: '6px 8px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 13, background: '#f8fafc' }}
-                        >
-                          {(row.candidates || [cand]).map(c => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} — ₹{c.price}{c.in_stock === false ? ' (Out of stock)' : ''}
-                            </option>
-                          ))}
-                        </select>
-                        {isOos && <span style={{ fontSize: 11, color: '#b91c1c', fontWeight: 700 }}>Out of stock</span>}
-                      </div>
+                      <>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <select
+                            value={row.chosenId || cand.id}
+                            onChange={e => {
+                              const newId = Number(e.target.value)
+                              const nextCand = (row.candidates || []).find(c => c.id === newId)
+                              setMatchRows(prev => prev.map((r, i) => i === idx ? {
+                                ...r,
+                                chosenId: newId,
+                                selected: nextCand?.in_stock !== false,
+                                qty: nextCand?.suggested_qty ?? r.baseQty ?? r.qty,
+                                unitNote: nextCand?.unit_note ?? null,
+                                unitMismatch: Boolean(nextCand?.unit_mismatch),
+                              } : r))
+                            }}
+                            style={{ flex: '1 1 200px', padding: '6px 8px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 13, background: '#f8fafc' }}
+                          >
+                            {(row.candidates || [cand]).map(c => (
+                              <option key={c.id} value={c.id}>
+                                {formatCandLabel(c)}
+                              </option>
+                            ))}
+                          </select>
+                          {isOos && <span style={{ fontSize: 11, color: '#b91c1c', fontWeight: 700 }}>Out of stock</span>}
+                        </div>
+                        {row.unitNote && (
+                          <div style={{
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: row.unitMismatch ? '#b45309' : '#1d4ed8',
+                            background: row.unitMismatch ? '#fffbeb' : '#eff6ff',
+                            border: `1px solid ${row.unitMismatch ? '#fde68a' : '#bfdbfe'}`,
+                            borderRadius: 6,
+                            padding: '4px 8px',
+                          }}>
+                            {row.unitMismatch ? '⚠️ ' : 'ℹ️ '}{row.unitNote}
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <div style={{ fontSize: 12, color: '#b45309', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span>No exact match found.</span>
@@ -323,7 +374,8 @@ export default function ListsPage() {
                 </button>
               </div>
             </div>
-          )}
+            )
+          })()}
         </form>
 
         {notice && (
